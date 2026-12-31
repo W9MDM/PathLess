@@ -1,6 +1,8 @@
 // MapLibre map: basemaps, overlays, study-area drawing, site markers, links
 // and the coverage image overlay.
 
+import { isDesktop } from './api.js';
+
 const USGS = 'https://basemap.nationalmap.gov/arcgis/rest/services';
 
 export const BASEMAPS = {
@@ -13,6 +15,13 @@ export const BASEMAPS = {
 
 const NLCD_WMS = 'https://www.mrlc.gov/geoserver/mrlc_display/NLCD_2021_Land_Cover_L48/wms?service=WMS&version=1.1.1&request=GetMap&layers=NLCD_2021_Land_Cover_L48&styles=&format=image/png&transparent=true&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}';
 
+// A public web page has to show its map credits openly, with working links.
+const WEB_CREDITS = {
+  usgs: '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>',
+  osm: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>',
+  nlcd: '<a href="https://www.mrlc.gov/" target="_blank" rel="noopener">NLCD / MRLC</a>',
+};
+
 export class MapView {
   constructor(container, handlers) {
     this.h = handlers; // { onMapClick, onAreaChanged, onSiteMoved, onSiteClick, onLinkClick, onMouseMove }
@@ -21,18 +30,19 @@ export class MapView {
     this.draft = null; // in-progress polygon [[lon,lat],...]
     this.mode = 'none';
 
+    const web = !isDesktop();
     const style = {
       version: 8,
       sources: {},
       layers: [],
     };
     for (const [id, b] of Object.entries(BASEMAPS)) {
-      style.sources[`bm-${id}`] = { type: 'raster', tiles: b.tiles, tileSize: 256, maxzoom: b.maxzoom, attribution: b.attribution };
+      style.sources[`bm-${id}`] = { type: 'raster', tiles: b.tiles, tileSize: 256, maxzoom: b.maxzoom, attribution: web ? WEB_CREDITS[id === 'osm' ? 'osm' : 'usgs'] : b.attribution };
       style.layers.push({ id: `bm-${id}`, type: 'raster', source: `bm-${id}`, layout: { visibility: id === 'usgsTopo' ? 'visible' : 'none' } });
     }
-    style.sources.hillshade = { type: 'raster', tiles: [`${USGS}/USGSShadedReliefOnly/MapServer/tile/{z}/{y}/{x}`], tileSize: 256, maxzoom: 16 };
+    style.sources.hillshade = { type: 'raster', tiles: [`${USGS}/USGSShadedReliefOnly/MapServer/tile/{z}/{y}/{x}`], tileSize: 256, maxzoom: 16, ...(web && { attribution: WEB_CREDITS.usgs }) };
     style.layers.push({ id: 'hillshade', type: 'raster', source: 'hillshade', paint: { 'raster-opacity': 0.35 }, layout: { visibility: 'none' } });
-    style.sources.nlcd = { type: 'raster', tiles: [NLCD_WMS], tileSize: 256, attribution: 'NLCD / MRLC' };
+    style.sources.nlcd = { type: 'raster', tiles: [NLCD_WMS], tileSize: 256, attribution: web ? WEB_CREDITS.nlcd : 'NLCD / MRLC' };
     style.layers.push({ id: 'nlcd', type: 'raster', source: 'nlcd', paint: { 'raster-opacity': 0.6 }, layout: { visibility: 'none' } });
 
     this.map = new maplibregl.Map({
@@ -41,7 +51,7 @@ export class MapView {
       center: [-98.5, 39.5],
       zoom: 4,
       doubleClickZoom: false,
-      attributionControl: { compact: true },
+      attributionControl: { compact: !web },
     });
     this.map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-right');
     this.map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
@@ -58,6 +68,8 @@ export class MapView {
   _initLayers() {
     const m = this.map;
     const empty = { type: 'FeatureCollection', features: [] };
+    m.addSource('region', { type: 'geojson', data: empty });
+    m.addLayer({ id: 'region-line', type: 'line', source: 'region', paint: { 'line-color': '#1b2a3d', 'line-width': 1.5, 'line-opacity': 0.6, 'line-dasharray': [2, 3] } });
     m.addSource('area', { type: 'geojson', data: empty });
     m.addLayer({ id: 'area-fill', type: 'fill', source: 'area', paint: { 'fill-color': '#f5a524', 'fill-opacity': 0.08 } });
     m.addLayer({ id: 'area-line', type: 'line', source: 'area', paint: { 'line-color': '#f5a524', 'line-width': 2, 'line-dasharray': [3, 2] } });
@@ -74,6 +86,26 @@ export class MapView {
     m.on('click', 'links', (e) => { e.originalEvent._handled = true; this.h.onLinkClick?.(e.features[0].properties.id); });
     m.on('mouseenter', 'links', () => { if (this.mode === 'none') m.getCanvas().style.cursor = 'pointer'; });
     m.on('mouseleave', 'links', () => { if (this.mode === 'none') m.getCanvas().style.cursor = ''; });
+  }
+
+  /** Show the service region, outline its limit and keep the view near it. */
+  async setRegion({ bbox, coreBbox }) {
+    const [west, south, east, north] = bbox;
+    const limitView = () => {
+      // Wide enough that the full height of the region still fits on a wide screen.
+      const { clientWidth, clientHeight } = this.map.getContainer();
+      const top = Math.min(85, north + 0.5), bottom = Math.max(-85, south - 0.5);
+      const fitWidth = ((top - bottom) / Math.cos((Math.max(Math.abs(top), Math.abs(bottom)) * Math.PI) / 180)) * (clientWidth / Math.max(1, clientHeight));
+      const half = Math.max((east - west) / 2 + 0.5, fitWidth / 2);
+      const mid = (west + east) / 2;
+      this.map.setMaxBounds([[mid - half, bottom], [mid + half, top]]);
+    };
+    limitView();
+    this.map.on('resize', limitView);
+    this.map.fitBounds([[coreBbox[0], coreBbox[1]], [coreBbox[2], coreBbox[3]]], { padding: 20, duration: 0 });
+    await this.ready;
+    const ring = [[west, south], [east, south], [east, north], [west, north], [west, south]];
+    this.map.getSource('region').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: ring } });
   }
 
   setBasemap(id) {
@@ -99,6 +131,7 @@ export class MapView {
   _onClick(e) {
     if (e.originalEvent._handled) return;
     if (this.mode === 'drawArea') {
+      if (this.h.allowPoint?.(e.lngLat) === false) return;
       // Clicking near the first vertex closes the polygon.
       if (this.draft.length >= 3) {
         const first = this.map.project(this.draft[0]);
@@ -154,7 +187,11 @@ export class MapView {
         area[i] = [ll.lng, ll.lat];
         src.setData({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...area, area[0]]] } });
       });
-      mk.on('dragend', () => this.h.onAreaChanged?.(area, false));
+      mk.on('dragend', () => {
+        const ll = mk.getLngLat();
+        if (this.h.allowPoint?.(ll) === false) { area[i] = p; this.renderArea(area); return; }
+        this.h.onAreaChanged?.(area, false);
+      });
       el.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
         if (area.length > 3) { area.splice(i, 1); this.h.onAreaChanged?.(area, false); }

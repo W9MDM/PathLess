@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PathLess</title>
+  <link rel="icon" href="img/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
   <link rel="stylesheet" href="styles.css">
   <script src="vendor/maplibre/maplibre-gl.js"></script>
@@ -29,6 +30,7 @@
 
   <main>
     <aside id="sidebar">
+      <div id="web-note" class="hidden"></div>
       <nav id="tabs">
         <button data-tab="project" class="active">Project</button>
         <button data-tab="sites">Sites</button>
@@ -37,6 +39,7 @@
         <button data-tab="antennas">Antennas</button>
         <button data-tab="environment">Environment</button>
       </nav>
+      <div id="problems" class="hidden"></div>
       <div id="panel"></div>
     </aside>
 

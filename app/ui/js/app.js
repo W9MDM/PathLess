@@ -1,10 +1,17 @@
-import { call, listen, hasBackend, openFileDialog, saveFileDialog } from './api.js';
+import {
+  call, listen, hasBackend, connect, webConfig, openFileDialog, saveFileDialog, pickTextFile, downloadText,
+} from './api.js';
 import { MapView, BASEMAPS } from './map.js';
 import { ProfileChart, drawPolar } from './charts.js';
 import {
   newProject, newSite, newLink, defaultLegend, NLCD_CLASSES, DEFAULT_CLUTTER_HEIGHTS,
   CLIMATES, GROUNDS, RAIN_ZONES, DEM_RESOLUTIONS,
 } from './model.js';
+import {
+  defaultFrequency, inBand, overlapsBand, dataAreaKm2, serviceRegion, inRegion, regionText, bandText, allowedDem, newWebProject, newWebSite, newWebLink,
+  projectProblems, fixProblems, cleanProject, projectToText, projectFileName,
+} from './web.js';
+import { bandCatalog, searchNodes, presetsFor, sensitivityFor, safeSources, closestOmni } from './nodes.js';
 
 // ---------------------------------------------------------------- state ----
 const AUTOSAVE_KEY = 'pathless.autosave';
@@ -23,13 +30,19 @@ const state = {
   coverageResult: null,
   antennaPreview: { id: null, freq: 900 },
   projectPath: null,
+  // web mode
+  nodeCatalog: null,
+  nodePicker: { open: false, query: '' },
+  nodeNotes: {},
+  lastPresetId: null,
 };
 
 function loadAutosave() {
   try {
     const raw = localStorage.getItem(AUTOSAVE_KEY);
     if (!raw) return null;
-    return migrate(JSON.parse(raw));
+    const p = JSON.parse(raw);
+    return webConfig() ? cleanProject(p, webConfig()).project : migrate(p);
   } catch { return null; }
 }
 function autosave() {
@@ -46,6 +59,7 @@ function migrate(p) {
 }
 function changed({ map = true, panel = false } = {}) {
   autosave();
+  renderProblems();
   if (map) renderMap();
   if (panel) renderPanel();
 }
@@ -87,6 +101,61 @@ listen('progress', (p) => {
   $('#busy-msg').textContent = p.message || `${p.stage} ${p.done}/${p.total}`;
 });
 
+/** Web mode: list the settings this server will refuse, with a way to fix them. */
+function renderProblems() {
+  const cfg = webConfig();
+  if (!cfg) return;
+  const el = $('#problems');
+  const found = projectProblems(state.project, cfg);
+  el.classList.toggle('hidden', !found.length);
+  if (!found.length) return;
+  const shown = found.slice(0, 8);
+  const band = found.some((x) => x.band) ? ` Frequencies must be ${bandText(cfg)}.` : '';
+  const region = found.some((x) => x.region) ? ` This site covers ${regionText(cfg)}. Move or delete what is outside.` : '';
+  el.innerHTML = `<b>This project cannot run here yet.</b>${esc(band + region)}
+    <ul>${shown.map((x) => `<li>${esc(x.text)}</li>`).join('')}${found.length > shown.length ? `<li>and ${found.length - shown.length} more</li>` : ''}</ul>
+    ${found.some((x) => x.fix) ? `<button id="fix-problems">Use ${defaultFrequency(cfg)} MHz and the site limits</button>` : ''}`;
+  $('#fix-problems', el)?.addEventListener('click', () => {
+    fixProblems(state.project, cfg);
+    invalidateLinks();
+    changed({ panel: true });
+  });
+}
+
+/** Web mode: false, with a message, for a point outside the service region. */
+function allowPoint(ll) {
+  const cfg = webConfig();
+  if (!cfg || inRegion(ll.lng, ll.lat, cfg)) return true;
+  toast(`That point is outside the area this site covers: ${regionText(cfg)}.`, 'error');
+  return false;
+}
+
+function blockedByProblems() {
+  const cfg = webConfig();
+  if (!cfg || !projectProblems(state.project, cfg).length) return false;
+  toast('Fix the settings listed at the top of the sidebar first.', 'error');
+  return true;
+}
+
+/** Web mode: keep an edited value inside [min, max], and say so when it was changed. */
+function keepInRange(obj, key, min, max, fallback, unit) {
+  const v = obj[key];
+  const ok = Number.isFinite(v) && v >= (min ?? -Infinity) && v <= (max ?? Infinity);
+  if (ok) return;
+  obj[key] = Number.isFinite(v) ? Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v)) : fallback;
+  const range = min == null ? `at most ${max}` : max == null ? `at least ${min}` : `${min} to ${max}`;
+  toast(`Allowed here: ${range} ${unit}. The value is now ${obj[key]} ${unit}.`, 'error');
+}
+function keepFrequencyInBand(obj, root) {
+  const cfg = webConfig();
+  if (!cfg) return;
+  keepInRange(obj, 'frequencyMhz', cfg.freqMinMhz, cfg.freqMaxMhz, defaultFrequency(cfg), 'MHz');
+  $('[data-bind="frequencyMhz"]', root).value = obj.frequencyMhz;
+}
+const freqBounds = () => (webConfig() ? `min="${webConfig().freqMinMhz}" max="${webConfig().freqMaxMhz}"` : '');
+const limitNote = (text, over = false) => `<p class="note ${over ? 'over' : ''}">${text}</p>`;
+const countNote = (n, max, what) => (max == null ? '' : limitNote(`This project has ${n} of the ${max} ${what} allowed.`, n > max));
+
 /** Two-way bind every [data-bind] control in `root` to properties of `obj`. */
 function bind(root, obj, onChange) {
   for (const el of $$('[data-bind]', root)) {
@@ -111,15 +180,25 @@ const opts = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}" ${
 function antennaOptions(selected) {
   const groups = {};
   for (const a of state.catalog) (groups[a.category || 'Other'] ??= []).push(a);
-  return `<option value="">— Isotropic (0 dBi) —</option>` + Object.entries(groups).map(([g, list]) =>
+  const missing = webConfig() && selected && !state.catalog.some((a) => a.id === selected)
+    ? `<option value="${esc(selected)}" selected>Not available here: ${esc(selected)}</option>` : '';
+  return `<option value="">— Isotropic (0 dBi) —</option>${missing}` + Object.entries(groups).map(([g, list]) =>
     `<optgroup label="${esc(g)}">${list.map((a) => `<option value="${esc(a.id)}" ${a.id === selected ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>`).join('');
 }
 
 // ------------------------------------------------------------------ map ----
 const mapView = new MapView($('#map'), {
+  allowPoint,
   onMapClick: (ll) => {
     if (state.mode === 'addSite') {
-      const s = newSite(ll.lat, ll.lng, state.project.sites.length);
+      if (!allowPoint(ll)) return;
+      const { limits } = webConfig() || {};
+      if (limits?.maxSites != null && state.project.sites.length >= limits.maxSites) {
+        toast(`A project here can have up to ${limits.maxSites} sites.`, 'error');
+        setMode('none');
+        return;
+      }
+      const s = (webConfig() ? newWebSite : newSite)(ll.lat, ll.lng, state.project.sites.length);
       if (state.catalog.length) s.antennaId = state.catalog.find((a) => a.category === 'Omni')?.id || null;
       state.project.sites.push(s);
       state.selectedSite = s.id;
@@ -135,7 +214,13 @@ const mapView = new MapView($('#map'), {
         state.pendingLinkSite = id;
         showHint(`Link from ${site(id).name}: now click the second site`);
       } else if (state.pendingLinkSite !== id) {
-        const l = newLink(state.pendingLinkSite, id, state.project.links.length);
+        const { limits } = webConfig() || {};
+        if (limits?.maxLinks != null && state.project.links.length >= limits.maxLinks) {
+          toast(`A project here can have up to ${limits.maxLinks} links.`, 'error');
+          setMode('none');
+          return;
+        }
+        const l = (webConfig() ? newWebLink : newLink)(state.pendingLinkSite, id, state.project.links.length, webConfig());
         l.name = `${site(state.pendingLinkSite).name} ↔ ${site(id).name}`;
         state.project.links.push(l);
         state.selectedLink = l.id;
@@ -150,6 +235,7 @@ const mapView = new MapView($('#map'), {
     renderMap();
   },
   onSiteMoved: (id, lat, lon) => {
+    if (!allowPoint({ lat, lng: lon })) { renderMap(); return; }
     const s = site(id);
     s.lat = lat; s.lon = lon;
     invalidateLinks(id);
@@ -174,9 +260,11 @@ const mapView = new MapView($('#map'), {
 });
 
 let readoutTimer = null;
+let readoutSeq = 0;
 function updateReadout(ll) {
   const base = `${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}`;
   $('#cursor-readout').textContent = base;
+  const seq = ++readoutSeq;
   if (!hasBackend() || !state.dataStatus) return;
   clearTimeout(readoutTimer);
   readoutTimer = setTimeout(async () => {
@@ -185,12 +273,13 @@ function updateReadout(ll) {
         call('elevation_at', { lat: ll.lat, lon: ll.lng }),
         state.coverageResult ? call('coverage_value_at', { lat: ll.lat, lon: ll.lng }) : null,
       ]);
+      if (seq !== readoutSeq) return;
       let txt = base;
       if (elev != null) txt += ` · ${elev.toFixed(1)} m`;
       if (cov != null) txt += ` · ${cov.toFixed(1)} ${state.coverageResult.unit}`;
       $('#cursor-readout').textContent = txt;
     } catch { /* outside data */ }
-  }, 60);
+  }, webConfig() ? 150 : 60);
 }
 
 function renderMap() {
@@ -283,6 +372,10 @@ function renderProjectPanel(panel) {
   const ai = areaInfo();
   const ds = state.dataStatus;
   const plan = state.plan;
+  const cfg = webConfig();
+  const maxKm2 = cfg?.limits.maxAreaKm2;
+  const loadKm2 = cfg ? dataAreaKm2(p) : 0;
+  const dems = cfg ? DEM_RESOLUTIONS.filter(([id]) => allowedDem(cfg).includes(id) || id === p.data.demResolution) : DEM_RESOLUTIONS;
   panel.innerHTML = `
     <h3>Study area</h3>
     <div class="card">
@@ -301,10 +394,11 @@ function renderProjectPanel(panel) {
         USGS 3DEP elevation and NLCD land-cover tiles cover it and downloads them for you.
         Sites outside the polygon are included automatically.</p>
         <button id="redraw-area" class="primary">▱ Draw area</button>`}
+      ${maxKm2 != null ? limitNote(`Terrain to load: ${fmt(loadKm2, 0)} km² of ${esc(maxKm2)} km² allowed. This is the box around the study area and every site.`, loadKm2 > maxKm2) : ''}
     </div>
     <h3>Terrain &amp; clutter data</h3>
     <div class="card">
-      ${row('Elevation resolution', `<select data-bind="data.demResolution">${opts(DEM_RESOLUTIONS, p.data.demResolution)}</select>`)}
+      ${row('Elevation resolution', `<select data-bind="data.demResolution">${opts(dems, p.data.demResolution)}</select>`)}
       ${row('Use NLCD clutter', '<input type="checkbox" data-bind="data.useClutter">')}
       <div class="btnrow">
         <button id="plan-data">Check what's needed</button>
@@ -328,11 +422,11 @@ function renderProjectPanel(panel) {
           ${ds.landcover ? `<tr><td>Land cover</td><td class="num">${ds.landcover.width} × ${ds.landcover.height} px</td></tr>` : ''}
         </table>` : '<p class="note">No terrain loaded yet.</p>'}
     </div>
-    <h3>Cache</h3>
+    ${cfg ? '' : `<h3>Cache</h3>
     <div class="card">
       <div id="cache-info" class="note">…</div>
       <div class="btnrow"><button id="clear-cache" class="danger small">Clear download cache</button></div>
-    </div>
+    </div>`}
     <h3>Workflow</h3>
     <p class="note">1. Draw area → 2. Fetch data → 3. Add sites (set antennas &amp; radios) →
     4. Add links and analyze path profiles, or 5. Run coverage for a site. Environment settings
@@ -343,10 +437,10 @@ function renderProjectPanel(panel) {
   $('#clear-area', panel)?.addEventListener('click', () => { p.area = []; state.plan = null; changed({ panel: true }); });
   $('#plan-data', panel).addEventListener('click', planData);
   $('#fetch-data', panel).addEventListener('click', fetchData);
-  $('#clear-cache', panel).addEventListener('click', async () => {
+  $('#clear-cache', panel)?.addEventListener('click', async () => {
     try { await call('clear_cache'); toast('Cache cleared', 'ok'); state.plan = null; renderPanel(); } catch (e) { toast(e.message, 'error'); }
   });
-  if (hasBackend()) {
+  if (hasBackend() && !cfg) {
     call('cache_info').then((c) => { const el = $('#cache-info', panel); if (el) el.textContent = `${fmtBytes(c.bytes)} in ${c.dir}`; })
       .catch(() => {});
   }
@@ -359,7 +453,7 @@ function requireArea() {
 }
 
 async function planData() {
-  if (!requireArea()) return;
+  if (!requireArea() || blockedByProblems()) return;
   try {
     state.plan = await call('plan_data', { project: state.project });
     renderPanel();
@@ -367,7 +461,7 @@ async function planData() {
 }
 
 async function fetchData() {
-  if (!requireArea()) return;
+  if (!requireArea() || blockedByProblems()) return;
   busy('Fetching terrain & clutter');
   try {
     state.dataStatus = await call('fetch_data', { project: state.project });
@@ -390,12 +484,13 @@ function renderSitesPanel(panel) {
   panel.innerHTML = `
     <h3>Sites</h3>
     ${p.sites.length ? p.sites.map((x, i) => `
-      <div class="list-item ${x.id === state.selectedSite ? 'selected' : ''}" data-id="${x.id}">
-        <span class="dot" style="background:${x.color}"></span>
+      <div class="list-item ${x.id === state.selectedSite ? 'selected' : ''}" data-id="${esc(x.id)}">
+        <span class="dot" style="background:${esc(x.color)}"></span>
         <div class="grow"><div>${i + 1}. ${esc(x.name)}</div>
-        <div class="sub">${x.lat.toFixed(5)}, ${x.lon.toFixed(5)} · ${x.antennaHeightM} m AGL · ${esc(state.catalog.find((a) => a.id === x.antennaId)?.name || 'Isotropic')}</div></div>
+        <div class="sub">${x.lat.toFixed(5)}, ${x.lon.toFixed(5)} · ${esc(x.antennaHeightM)} m AGL · ${esc(state.catalog.find((a) => a.id === x.antennaId)?.name || 'Isotropic')}</div></div>
       </div>`).join('') : '<p class="note">No sites yet. Use <b>⊕ Add site</b> and click on the map.</p>'}
     <div class="btnrow"><button id="add-site">⊕ Add site</button></div>
+    ${webConfig() ? countNote(p.sites.length, webConfig().limits.maxSites, 'sites') : ''}
     ${s ? `
       <h3 style="margin-top:16px">Edit site</h3>
       <div class="card" id="site-form">
@@ -403,6 +498,7 @@ function renderSitesPanel(panel) {
         ${row('Latitude', num('lat', '0.00001'), '°')}
         ${row('Longitude', num('lon', '0.00001'), '°')}
         ${row('Ground elevation', `<input type="text" disabled value="${s._groundM != null ? s._groundM.toFixed(1) : 'fetch data'}">`, 'm')}
+        ${webConfig() ? '<h4>Mesh node</h4><div id="node-box"></div>' : ''}
         <h4>Antenna</h4>
         ${row('Antenna', `<select id="site-antenna">${antennaOptions(s.antennaId)}</select>`)}
         ${row('Height above ground', num('antennaHeightM', '0.5'), 'm')}
@@ -429,7 +525,18 @@ function renderSitesPanel(panel) {
   $('#add-site', panel).addEventListener('click', () => setMode('addSite'));
   if (!s) return;
   const form = $('#site-form', panel);
+  if (webConfig()) renderNodeBox($('#node-box', form), s);
+  const at = { lat: s.lat, lon: s.lon };
   bind(form, s, (key) => {
+    if (webConfig() && (key === 'lat' || key === 'lon')) {
+      // A site that is already outside may be typed back in one coordinate at a time.
+      if (!Number.isFinite(s[key]) || (inRegion(at.lon, at.lat, webConfig()) && !allowPoint({ lat: s.lat, lng: s.lon }))) {
+        s[key] = at[key];
+        $(`[data-bind="${key}"]`, form).value = at[key];
+        return;
+      }
+      Object.assign(at, { lat: s.lat, lon: s.lon });
+    }
     if (key === 'txPowerDbm') $('#tx-watts', panel).textContent = `${dbmToW(s.txPowerDbm).toPrecision(3)} W`;
     if (key === 'lat' || key === 'lon') refreshGroundElevations();
     invalidateLinks(s.id);
@@ -445,6 +552,148 @@ function renderSitesPanel(panel) {
   $('#site-coverage', panel).addEventListener('click', () => { p.coverage.siteId = s.id; switchTab('coverage'); });
 }
 
+// ----------------------------------------------- mesh nodes (web mode) ----
+function renderNodeBox(box, s) {
+  const cat = state.nodeCatalog;
+  if (!cat) {
+    box.innerHTML = '<p class="note">The mesh node catalog could not be loaded. Enter the radio values below by hand.</p>';
+    return;
+  }
+  const node = cat.nodes.find((n) => n.id === s.nodeId);
+  const presets = presetsFor(cat, node);
+  const preset = presets.find((x) => x.id === s.modemPresetId);
+  const ecosystems = [...new Set(presets.map((x) => x.ecosystem))];
+  const presetOption = (x) => `<option value="${esc(x.id)}" ${x === preset ? 'selected' : ''}>${esc(x.name)} (SF${esc(x.sf)}, ${esc(x.bwKhz)} kHz)</option>`;
+  const picker = state.nodePicker;
+  box.innerHTML = `
+    <div class="row">
+      <span class="node-name">${node ? `<b>${esc(node.name)}</b><br><span class="note">${esc(node.manufacturer)}</span>`
+        : s.nodeId ? `Not in this catalog: ${esc(s.nodeId)}` : 'No node chosen'}</span>
+      <button id="node-choose" class="small">${picker.open ? 'Close list' : node ? 'Change' : 'Choose node'}</button>
+      ${s.nodeId ? '<button id="node-clear" class="small">Remove</button>' : ''}
+    </div>
+    ${picker.open ? `<input type="text" id="node-search" placeholder="Search name, maker or chip" aria-label="Search mesh nodes" value="${esc(picker.query)}"><div id="node-list"></div>` : ''}
+    <div class="row"><label for="node-preset">Modem preset</label><select id="node-preset"><option value="">Choose a preset</option>${ecosystems.map((e) =>
+    `<optgroup label="${esc(e)}">${presets.filter((x) => x.ecosystem === e).map(presetOption).join('')}</optgroup>`).join('')}</select></div>
+    ${preset?.defaultFreqMhz != null ? `<p class="note">The usual frequency for this preset is ${esc(preset.defaultFreqMhz)} MHz. Links and coverage keep their own setting.</p>` : ''}
+    <div aria-live="polite">${(state.nodeNotes[s.id] || []).map((n) => `<p class="note ${n.ok ? '' : 'unverified'}">${esc(n.text)}</p>`).join('')}</div>
+    ${node ? nodeSpecs(cat, node, preset) : ''}`;
+
+  $('#node-choose', box).addEventListener('click', () => {
+    picker.open = !picker.open;
+    renderNodeBox(box, s);
+    $('#node-search', box)?.focus();
+  });
+  $('#node-clear', box)?.addEventListener('click', () => {
+    s.nodeId = null;
+    delete state.nodeNotes[s.id];
+    changed({ panel: true });
+  });
+  $('#node-preset', box).addEventListener('change', (e) => {
+    s.modemPresetId = e.target.value || null;
+    state.lastPresetId = s.modemPresetId;
+    if (node) state.nodeNotes[s.id] = [fillSensitivity(s, node)];
+    invalidateLinks(s.id);
+    changed({ panel: true });
+  });
+  if (picker.open) {
+    $('#node-search', box).addEventListener('input', (e) => { picker.query = e.target.value; renderNodeList(box, s); });
+    renderNodeList(box, s);
+  }
+}
+
+function renderNodeList(box, s) {
+  const groups = searchNodes(state.nodeCatalog, state.nodePicker.query);
+  const el = $('#node-list', box);
+  el.innerHTML = groups.map(([maker, nodes]) => `<h5>${esc(maker)}</h5>${nodes.map((n) => `
+    <button data-node="${esc(n.id)}" class="${n.id === s.nodeId ? 'selected' : ''}">${esc(n.name)}${n.discontinued ? ' <span class="badge">discontinued</span>' : ''}
+    <div class="sub">${esc(n.chip ?? 'chip not verified')} · ${n.txPowerDbm == null ? 'TX power not verified' : `${esc(n.txPowerDbm)} dBm`}</div></button>`).join('')}`).join('')
+    || '<p class="note">No node matches that search.</p>';
+  $$('[data-node]', el).forEach((b) => b.addEventListener('click', () => pickNode(s, state.nodeCatalog.nodes.find((n) => n.id === b.dataset.node))));
+}
+
+function nodeSpecs(cat, node, preset) {
+  const unverified = '<span class="unverified">not verified</span>';
+  const val = (v, unit = '') => (v == null || v === '' ? unverified : `${esc(v)}${unit}`);
+  const yesNo = (v) => (v == null ? unverified : v ? 'yes' : 'no');
+  const line = (k, v) => `<tr><td>${k}</td><td class="num">${v}</td></tr>`;
+  const sens = sensitivityFor(cat, node, preset);
+  const sources = safeSources(node);
+  return `
+    <table class="kv">
+      ${line('Radio chip', val(node.chip))}
+      ${line('Processor', val(node.mcu))}
+      ${line('Max TX power', val(node.txPowerDbm, ' dBm'))}
+      ${preset ? line(`Sensitivity, ${esc(preset.name)}`, sens ? `${esc(sens.dbm)} dBm${sens.basis ? ` (${esc(sens.basis)})` : ''}` : unverified) : ''}
+      ${line('Frequency range', node.freqMinMhz == null || node.freqMaxMhz == null ? unverified : `${esc(node.freqMinMhz)} to ${esc(node.freqMaxMhz)} MHz`)}
+      ${line('Power amplifier', yesNo(node.hasPa))}
+      ${line('Low noise amplifier', yesNo(node.hasLna))}
+      ${line('Antenna connector', val(node.antennaConnector))}
+      ${line('Stock antenna gain', val(node.stockAntennaGainDbi, ' dBi'))}
+      ${line('Form factor', val(node.formFactor))}
+      ${line('Discontinued', yesNo(node.discontinued))}
+    </table>
+    ${[node.txPowerNote, node.rxSensitivityNote, node.notes].filter(Boolean).map((t) => `<p class="note">${esc(t)}</p>`).join('')}
+    ${sources.length ? `<p class="note">Sources</p><ul class="sources">${sources.map((x) =>
+    `<li><a href="${esc(x.href)}" target="_blank" rel="noopener noreferrer">${esc(x.host)}</a>${x.covers ? `: ${esc(x.covers)}` : ''}</li>`).join('')}</ul>` : '<p class="note unverified">No sources listed.</p>'}`;
+}
+
+function fillSensitivity(s, node) {
+  const cat = state.nodeCatalog;
+  const preset = presetsFor(cat, node).find((x) => x.id === s.modemPresetId);
+  if (!preset) return { ok: false, text: `Choose a modem preset to fill RX sensitivity. It stays at ${s.rxSensitivityDbm} dBm.` };
+  const sens = sensitivityFor(cat, node, preset);
+  if (!sens) return { ok: false, text: `RX sensitivity for ${preset.name} is unverified. It stays at ${s.rxSensitivityDbm} dBm.` };
+  s.rxSensitivityDbm = sens.dbm;
+  return { ok: true, text: `RX sensitivity set to ${sens.dbm} dBm for ${preset.name}.` };
+}
+
+async function pickNode(s, node) {
+  s.nodeId = node.id;
+  state.nodePicker.open = false;
+  const presets = presetsFor(state.nodeCatalog, node);
+  s.modemPresetId = (presets.find((x) => x.id === s.modemPresetId) || presets.find((x) => x.id === state.lastPresetId)
+    || presets.find((x) => x.defaultFreqMhz === defaultFrequency(webConfig())) || presets[0])?.id ?? null;
+  const notes = [];
+  if (Number.isFinite(node.txPowerDbm)) {
+    s.txPowerDbm = node.txPowerDbm;
+    notes.push({ ok: true, text: `TX power set to ${node.txPowerDbm} dBm.` });
+  } else {
+    notes.push({ ok: false, text: `TX power is unverified for this node. It stays at ${s.txPowerDbm} dBm.` });
+  }
+  notes.push(fillSensitivity(s, node));
+  state.nodeNotes[s.id] = notes;
+  invalidateLinks(s.id);
+  changed({ panel: true });
+
+  const antennaBefore = s.antennaId;
+  const note = await stockAntenna(node);
+  if (site(s.id) !== s || s.nodeId !== node.id || s.antennaId !== antennaBefore) return;
+  if (note.antennaId) s.antennaId = note.antennaId;
+  notes.push(note);
+  invalidateLinks(s.id);
+  changed({ panel: state.tab === 'sites' });
+}
+
+let omniGains = null;
+async function stockAntenna(node) {
+  const gain = node.stockAntennaGainDbi;
+  if (!Number.isFinite(gain)) return { ok: false, text: 'Stock antenna gain is unverified. The antenna is unchanged.' };
+  try {
+    omniGains ??= await Promise.all(state.catalog
+      .filter((a) => a.source === 'builtin' && (a.category === 'Omni' || a.category === 'Dipole'))
+      .map(async (antenna) => {
+        const pat = await call('antenna_pattern', { id: antenna.id, frequencyMhz: defaultFrequency(webConfig()) });
+        return { antenna, gainDbi: pat.gain_dbi };
+      }));
+  } catch (e) {
+    return { ok: false, text: `The antenna is unchanged: ${e.message}` };
+  }
+  const hit = closestOmni(omniGains, gain);
+  if (!hit) return { ok: false, text: `No library antenna is within 0.5 dB of the ${gain} dBi stock antenna. The antenna is unchanged.` };
+  return { ok: true, antennaId: hit.antenna.id, text: `Antenna set to ${hit.antenna.name}, the closest match to the ${gain} dBi stock antenna.` };
+}
+
 function linkBadge(id) {
   const st = state.linkStatus[id];
   if (!st) return '<span class="badge">not analyzed</span>';
@@ -456,33 +705,35 @@ function linkBadge(id) {
 function renderLinksPanel(panel) {
   const p = state.project;
   const l = link(state.selectedLink);
-  const siteOpts = (cur) => p.sites.map((s) => `<option value="${s.id}" ${s.id === cur ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  const siteOpts = (cur) => p.sites.map((s) => `<option value="${esc(s.id)}" ${s.id === cur ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
   panel.innerHTML = `
     <h3>Links</h3>
     ${p.links.length ? p.links.map((x) => `
-      <div class="list-item ${x.id === state.selectedLink ? 'selected' : ''}" data-id="${x.id}">
+      <div class="list-item ${x.id === state.selectedLink ? 'selected' : ''}" data-id="${esc(x.id)}">
         <div class="grow"><div>${esc(x.name)}</div>
-        <div class="sub">${fmt(x.frequencyMhz, 0)} MHz · ${esc(site(x.siteA)?.name)} ↔ ${esc(site(x.siteB)?.name)}</div></div>
+        <div class="sub">${fmt(x.frequencyMhz, webConfig() ? 3 : 0)} MHz · ${esc(site(x.siteA)?.name)} ↔ ${esc(site(x.siteB)?.name)}</div></div>
         ${linkBadge(x.id)}
       </div>`).join('') : '<p class="note">No links yet. Use <b>⟷ Add link</b> and click two sites.</p>'}
     <div class="btnrow">
       <button id="add-link">⟷ Add link</button>
       ${p.links.length ? '<button id="analyze-all">Analyze all</button>' : ''}
     </div>
+    ${webConfig() ? countNote(p.links.length, webConfig().limits.maxLinks, 'links') : ''}
     ${l ? `
       <h3 style="margin-top:16px">Edit link</h3>
       <div class="card" id="link-form">
         ${row('Name', '<input type="text" data-bind="name">')}
         ${row('Site A', `<select data-bind="siteA">${siteOpts(l.siteA)}</select>`)}
         ${row('Site B', `<select data-bind="siteB">${siteOpts(l.siteB)}</select>`)}
-        ${row('Frequency', num('frequencyMhz', '0.001'), 'MHz')}
+        ${row('Frequency', num('frequencyMhz', '0.001', freqBounds()), 'MHz')}
+        ${webConfig() ? limitNote(`Allowed: ${bandText(webConfig())}.`) : ''}
         ${row('Polarization', `<select data-bind="polarization">${opts([['vertical', 'Vertical'], ['horizontal', 'Horizontal']], l.polarization)}</select>`)}
         ${row('Antennas aimed at each other', '<input type="checkbox" data-bind="alignAntennas">')}
-        <h4>Microwave availability (used ≥ 3 GHz)</h4>
+        ${webConfig() ? '' : `<h4>Microwave availability (used ≥ 3 GHz)</h4>
         ${row('ITU rain zone', `<select data-bind="rainZone">${opts(RAIN_ZONES.map((z) => [z, `Zone ${z}`]), l.rainZone)}</select>`)}
         ${row('Custom R<sub>0.01</sub> (blank = zone)', num('customR001', '1'), 'mm/h')}
         ${row('Refractivity gradient dN1', num('dn1', '1'), 'N/km')}
-        ${row('Target availability', num('targetAvailabilityPct', '0.001'), '%')}
+        ${row('Target availability', num('targetAvailabilityPct', '0.001'), '%')}`}
         <div class="btnrow">
           <button id="link-analyze" class="primary">Analyze path</button>
           <button id="link-delete" class="danger">Delete</button>
@@ -495,11 +746,13 @@ function renderLinksPanel(panel) {
   }));
   $('#add-link', panel).addEventListener('click', () => setMode('addLink'));
   $('#analyze-all', panel)?.addEventListener('click', async () => {
+    if (blockedByProblems()) return;
     for (const x of p.links) await analyzeLink(x.id, false);
     renderPanel();
   });
   if (!l) return;
   bind($('#link-form', panel), l, (key) => {
+    if (key === 'frequencyMhz') keepFrequencyInBand(l, panel);
     delete state.linkReports[l.id]; delete state.linkStatus[l.id];
     changed({ panel: key === 'name' || key === 'siteA' || key === 'siteB' });
   });
@@ -513,6 +766,7 @@ function renderLinksPanel(panel) {
 }
 
 async function analyzeLink(id, open) {
+  if (blockedByProblems()) return;
   if (!state.dataStatus) { toast('Fetch terrain data first (Project tab).', 'error'); return; }
   try {
     const r = await call('analyze_link', { project: state.project, linkId: id });
@@ -590,25 +844,31 @@ function renderCoveragePanel(panel) {
   if (!c.siteId && p.sites.length) c.siteId = p.sites[0].id;
   const units = { rxDbm: 'dBm', fieldDbuvm: 'dBµV/m', pathLossDb: 'dB' };
   const res = state.coverageResult;
+  const cfg = webConfig();
+  const lim = cfg?.limits || {};
   panel.innerHTML = `
     <h3>Area coverage</h3>
     ${p.sites.length ? '' : '<p class="note">Add a site first.</p>'}
     <div class="card" id="cov-form">
-      ${row('Transmitting site', `<select data-bind="siteId">${p.sites.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>`)}
-      ${row('Frequency', num('frequencyMhz', '0.001'), 'MHz')}
+      ${row('Transmitting site', `<select data-bind="siteId">${p.sites.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>`)}
+      ${row('Frequency', num('frequencyMhz', '0.001', freqBounds()), 'MHz')}
+      ${cfg ? limitNote(`Allowed: ${bandText(cfg)}.`) : ''}
       ${row('Polarization', `<select data-bind="polarization">${opts([['vertical', 'Vertical'], ['horizontal', 'Horizontal']], c.polarization)}</select>`)}
       <h4>Receiver</h4>
       ${row('Height above ground', num('rxHeightM', '0.5'), 'm')}
       ${row('Antenna gain', num('rxGainDbi', '0.5'), 'dBi')}
       ${row('Line loss', num('rxLineLossDb', '0.1'), 'dB')}
       <h4>Calculation</h4>
-      ${row('Grid resolution', num('resolutionM', '1'), 'm')}
-      ${row('Max radius', num('maxRadiusKm', '0.5'), 'km')}
+      ${row('Grid resolution', num('resolutionM', cfg ? 'any' : '1', lim.minResolutionM != null ? `min="${esc(lim.minResolutionM)}"` : ''), 'm')}
+      ${row('Max radius', num('maxRadiusKm', cfg ? 'any' : '0.5', lim.maxRadiusKm != null ? `max="${esc(lim.maxRadiusKm)}"` : ''), 'km')}
+      ${lim.minResolutionM != null || lim.maxRadiusKm != null ? limitNote([
+        lim.minResolutionM != null ? `Finest grid on this site: ${esc(lim.minResolutionM)} m.` : '',
+        lim.maxRadiusKm != null ? `Largest radius: ${esc(lim.maxRadiusKm)} km.` : ''].join(' ')) : ''}
       ${row('Display', `<select data-bind="output">${opts([['rxDbm', 'Received level (dBm)'], ['fieldDbuvm', 'Field strength (dBµV/m)'], ['pathLossDb', 'Path loss (dB)']], c.output)}</select>`)}
       <h4>Legend (${units[c.output]})</h4>
       <div id="legend-edit">${c.legend.map((e, i) => `
-        <div class="row"><input type="color" value="${e.color}" data-li="${i}" data-f="color" style="flex:0 0 40px">
-        <input type="number" step="1" value="${e.value}" data-li="${i}" data-f="value">
+        <div class="row"><input type="color" value="${esc(e.color)}" data-li="${i}" data-f="color" style="flex:0 0 40px">
+        <input type="number" step="1" value="${esc(e.value)}" data-li="${i}" data-f="value">
         <button class="small" data-del="${i}">✕</button></div>`).join('')}</div>
       <div class="btnrow">
         <button class="small" id="legend-add">+ Level</button>
@@ -631,7 +891,16 @@ function renderCoveragePanel(panel) {
     the study polygon when one is drawn, otherwise within the max radius. Hover the map to read values.</p>`;
   const form = $('#cov-form', panel);
   bind(form, c, (key) => {
-    if (key === 'output') { c.legend = defaultLegend(c.output); changed({ map: false, panel: true }); return; }
+    if (key === 'frequencyMhz') keepFrequencyInBand(c, form);
+    if (key === 'maxRadiusKm' && lim.maxRadiusKm != null) {
+      keepInRange(c, key, null, lim.maxRadiusKm, lim.maxRadiusKm, 'km');
+      $('[data-bind="maxRadiusKm"]', form).value = c.maxRadiusKm;
+    }
+    if (key === 'resolutionM' && lim.minResolutionM != null) {
+      keepInRange(c, key, lim.minResolutionM, null, lim.minResolutionM, 'm');
+      $('[data-bind="resolutionM"]', form).value = c.resolutionM;
+    }
+    if (key === 'output') { c.legend = legendFor(c.output); changed({ map: false, panel: true }); return; }
     changed({ map: false });
   });
   $$('#legend-edit [data-li]', panel).forEach((el) => el.addEventListener('change', () => {
@@ -647,14 +916,19 @@ function renderCoveragePanel(panel) {
     c.legend.push({ value: last ? last.value + (c.output === 'pathLossDb' ? 10 : -10) : -100, color: '#888888' });
     changed({ map: false, panel: true });
   });
-  $('#legend-reset', panel).addEventListener('click', () => { c.legend = defaultLegend(c.output); changed({ map: false, panel: true }); });
+  $('#legend-reset', panel).addEventListener('click', () => { c.legend = legendFor(c.output); changed({ map: false, panel: true }); });
   $('#run-coverage', panel).addEventListener('click', runCoverage);
   $('#clear-coverage', panel)?.addEventListener('click', () => {
     state.coverageResult = null; mapView.clearCoverage(); renderLegend(); renderPanel();
   });
 }
 
+function legendFor(output) {
+  return webConfig() && output === 'rxDbm' ? newWebProject(webConfig()).coverage.legend : defaultLegend(output);
+}
+
 async function runCoverage() {
+  if (blockedByProblems()) return;
   if (!state.dataStatus) { toast('Fetch terrain data first (Project tab).', 'error'); return; }
   busy('Computing coverage');
   try {
@@ -679,7 +953,7 @@ function renderLegend() {
   el.classList.remove('hidden');
   const higherIsBetter = r.output !== 'pathLossDb';
   el.innerHTML = `<b>${esc(site(r.siteId)?.name || '')}</b> · ${fmt(r.frequencyMhz, 1)} MHz<br>` +
-    r.legend.map((e) => `<div class="lg-row"><span class="sw" style="background:${e.color}"></span>${higherIsBetter ? '≥' : '≤'} ${e.value} ${esc(r.unit)}</div>`).join('');
+    r.legend.map((e) => `<div class="lg-row"><span class="sw" style="background:${esc(e.color)}"></span>${higherIsBetter ? '≥' : '≤'} ${esc(e.value)} ${esc(r.unit)}</div>`).join('');
 }
 
 // ------------------------------------------------------------- antennas ----
@@ -701,7 +975,7 @@ function renderAntennasPanel(panel) {
     ${sel ? `
       <h3 style="margin-top:14px">${esc(sel.name)}</h3>
       <div class="card">
-        ${row('Preview frequency', `<input type="number" id="ant-freq" value="${prev.freq}" step="1">`, 'MHz')}
+        ${row('Preview frequency', `<input type="number" id="ant-freq" value="${prev.freq}" step="${webConfig() ? 'any' : '1'}" ${freqBounds()}>`, 'MHz')}
         <canvas class="polar" id="ant-polar"></canvas>
         <table class="kv" id="ant-info" style="margin-top:8px"></table>
         ${sel.notes ? `<p class="note">${esc(sel.notes)}</p>` : ''}
@@ -711,7 +985,7 @@ function renderAntennasPanel(panel) {
   $$('.list-item', panel).forEach((el) => el.addEventListener('click', () => {
     prev.id = el.dataset.id;
     const a = state.catalog.find((x) => x.id === prev.id);
-    if (a && (prev.freq < a.minMhz || prev.freq > a.maxMhz)) prev.freq = Math.round(Math.sqrt(a.minMhz * a.maxMhz));
+    if (a && (prev.freq < a.minMhz || prev.freq > a.maxMhz) && !webConfig()) prev.freq = Math.round(Math.sqrt(a.minMhz * a.maxMhz));
     renderPanel();
   }));
   $('#ant-import', panel).addEventListener('click', importAntenna);
@@ -719,7 +993,16 @@ function renderAntennasPanel(panel) {
     const s = site(state.selectedSite); s.antennaId = prev.id; invalidateLinks(s.id); changed(); toast(`Antenna assigned to ${s.name}`, 'ok');
   });
   if (!sel) return;
-  $('#ant-freq', panel).addEventListener('change', (e) => { prev.freq = parseFloat(e.target.value) || prev.freq; loadPattern(); });
+  $('#ant-freq', panel).addEventListener('change', (e) => {
+    const f = parseFloat(e.target.value) || prev.freq;
+    if (webConfig() && !inBand(f, webConfig())) {
+      toast(`This site covers ${bandText(webConfig())} only.`, 'error');
+      e.target.value = prev.freq;
+      return;
+    }
+    prev.freq = f;
+    loadPattern();
+  });
   loadPattern();
 }
 
@@ -742,9 +1025,17 @@ async function loadPattern() {
 
 async function importAntenna() {
   try {
-    const path = await openFileDialog({ multiple: false, filters: [{ name: 'Antenna patterns', extensions: ['msi', 'pln', 'txt', 'ant'] }] });
-    if (!path) return;
-    const spec = await call('import_antenna', { path });
+    let args;
+    if (webConfig()) {
+      const file = await pickTextFile('.msi,.pln,.txt,.ant', 1_000_000);
+      if (!file) return;
+      args = { fileName: file.name, text: file.text };
+    } else {
+      const path = await openFileDialog({ multiple: false, filters: [{ name: 'Antenna patterns', extensions: ['msi', 'pln', 'txt', 'ant'] }] });
+      if (!path) return;
+      args = { path };
+    }
+    const spec = await call('import_antenna', args);
     await loadCatalog();
     state.antennaPreview.id = spec.id;
     toast(`Imported ${spec.name}`, 'ok');
@@ -755,6 +1046,8 @@ async function importAntenna() {
 async function loadCatalog() {
   if (!hasBackend()) return;
   try { state.catalog = await call('antenna_catalog'); } catch (e) { toast(e.message, 'error'); }
+  const cfg = webConfig();
+  if (cfg) state.catalog = state.catalog.filter((a) => overlapsBand(a.minMhz, a.maxMhz, cfg));
 }
 
 // ---------------------------------------------------------- environment ----
@@ -764,7 +1057,7 @@ function renderEnvironmentPanel(panel) {
     <h3>Propagation model</h3>
     <div class="card" id="env-form">
       ${row('Model', `<select data-bind="model">${opts([
-        ['auto', 'Auto (ITM; microwave method for links ≥ 3 GHz)'],
+        ['auto', webConfig() ? 'Auto (Longley-Rice ITM)' : 'Auto (ITM; microwave method for links ≥ 3 GHz)'],
         ['itm', 'Longley-Rice ITM'],
         ['microwave', 'Free space + P.526 diffraction'],
       ], env.model)}</select>`)}
@@ -797,6 +1090,10 @@ function renderEnvironmentPanel(panel) {
 
 // ------------------------------------------------------- file handling ----
 async function saveProject() {
+  if (webConfig()) {
+    downloadText(projectFileName(state.project), projectToText(state.project));
+    return;
+  }
   try {
     let path = state.projectPath;
     if (!path) path = await saveFileDialog({ defaultPath: `${state.project.name}.pathless.json`, filters: [{ name: 'PathLess project', extensions: ['json'] }] });
@@ -809,6 +1106,7 @@ async function saveProject() {
 
 async function openProject() {
   try {
+    if (webConfig()) { await openProjectFile(); return; }
     const path = await openFileDialog({ multiple: false, filters: [{ name: 'PathLess project', extensions: ['json'] }] });
     if (!path) return;
     const p = await call('load_project', { path });
@@ -820,6 +1118,19 @@ async function openProject() {
   } catch (e) { toast(`Open failed: ${e.message}`, 'error'); }
 }
 
+async function openProjectFile() {
+  const file = await pickTextFile('.json,application/json', 5_000_000);
+  if (!file) return;
+  let raw;
+  try { raw = JSON.parse(file.text); } catch { throw new Error('this file is not valid JSON'); }
+  const { project, dropped } = cleanProject(raw, webConfig());
+  resetProject(project);
+  mapView.fitTo([...project.area, ...project.sites.map((s) => [s.lon, s.lat])]);
+  if (dropped) toast(`${dropped} site or link entries were unusable and were left out.`, 'error');
+  if (projectProblems(project, webConfig()).length) toast('Project opened, but some settings are not allowed here. See the top of the sidebar.', 'error');
+  else toast('Project opened. Fetch data to analyze it.', 'ok');
+}
+
 function resetProject(p) {
   state.project = p;
   state.projectPath = null;
@@ -827,6 +1138,7 @@ function resetProject(p) {
   state.linkReports = {}; state.linkStatus = {};
   state.plan = null;
   state.coverageResult = null;
+  state.nodeNotes = {};
   mapView.clearCoverage();
   renderLegend();
   closeDrawer();
@@ -848,7 +1160,7 @@ function initChrome() {
   $('#btn-fetch').addEventListener('click', fetchData);
   $('#btn-save').addEventListener('click', saveProject);
   $('#btn-open').addEventListener('click', openProject);
-  $('#btn-new').addEventListener('click', () => { if (confirm('Start a new project? Unsaved changes will be lost.')) resetProject(newProject()); });
+  $('#btn-new').addEventListener('click', () => { if (confirm('Start a new project? Unsaved changes will be lost.')) resetProject(webConfig() ? newWebProject(webConfig()) : newProject()); });
   $('#project-name').value = state.project.name;
   $('#project-name').addEventListener('change', (e) => { state.project.name = e.target.value; autosave(); });
   window.addEventListener('keydown', (e) => {
@@ -859,7 +1171,24 @@ function initChrome() {
   });
 }
 
+async function initWeb(cfg) {
+  state.project = loadAutosave() || newWebProject(cfg);
+  state.antennaPreview.freq = defaultFrequency(cfg);
+  const note = $('#web-note');
+  const region = serviceRegion(cfg);
+  note.innerHTML = `This site is for <b>900 MHz ISM</b> mesh planning${region ? ` in <b>${esc(region.name)}</b>` : ''}. Frequencies are limited to ${esc(bandText(cfg))}.`;
+  if (region) mapView.setRegion(region);
+  note.classList.remove('hidden');
+  renderProblems();
+  try {
+    const raw = await call('node_catalog');
+    if (Array.isArray(raw?.nodes)) state.nodeCatalog = bandCatalog(raw, cfg);
+  } catch { /* the site panel says the catalog is missing */ }
+}
+
 async function init() {
+  await connect();
+  if (webConfig()) await initWeb(webConfig());
   initChrome();
   await loadCatalog();
   if (hasBackend()) {
