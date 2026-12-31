@@ -25,6 +25,11 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 argon2 = { version = "0.5", features = ["std"] }
 getrandom = "0.3"
 subtle = "2"
+reqwest.workspace = true
+url = "2"
+base64 = "0.22"
+# Already in the tree through rustls: AES-256-GCM for stored secrets, SHA-256 for PKCE.
+ring = "0.17"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

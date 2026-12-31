@@ -24,12 +24,14 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::admin;
+use crate::discord;
 use crate::jobs::{self, Kind, Refused};
 use crate::session::{Held, Session};
+use crate::settings::LoginRequired;
 use crate::state::AppState;
 use crate::validate::{self, Area, FREQ_MAX_MHZ, FREQ_MIN_MHZ};
 
-const SESSION_COOKIE: &str = "pathless_session";
+pub(crate) const SESSION_COOKIE: &str = "pathless_session";
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_ANTENNA_BYTES: usize = 256 * 1024;
 const MAX_FILE_NAME_CHARS: usize = 100;
@@ -47,23 +49,33 @@ const UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'u
 pub struct ApiError {
     status: StatusCode,
     message: String,
+    login_required: bool,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        ApiError { status, message: message.into() }
+        ApiError { status, message: message.into(), login_required: false }
     }
 
     pub fn bad(message: impl Into<String>) -> Self {
         ApiError::new(StatusCode::BAD_REQUEST, message)
     }
+
+    /// The flag lets the UI offer the login instead of only showing the text.
+    pub fn login_required() -> Self {
+        ApiError { login_required: true, ..ApiError::new(StatusCode::UNAUTHORIZED, "Log in with Discord to do this") }
+    }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        let mut body = json!({ "error": self.message });
+        if self.login_required {
+            body["loginRequired"] = json!(true);
+        }
+        (self.status, Json(body)).into_response()
     }
 }
 
@@ -102,8 +114,14 @@ fn session(state: &AppState, headers: &HeaderMap) -> Option<Arc<Session>> {
     state.sessions.get(cookie(headers, SESSION_COOKIE)?)
 }
 
+pub(crate) fn session_cookie(token: &str, headers: &HeaderMap) -> HeaderValue {
+    let secure = if is_https(headers) { "; Secure" } else { "" };
+    let value = format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax{secure}");
+    HeaderValue::from_str(&value).expect("cookie is ASCII")
+}
+
 /// The caller's session, minting one (and its cookie) if needed.
-fn ensure_session(state: &AppState, headers: &HeaderMap) -> ApiResult<(Arc<Session>, HeaderMap)> {
+pub(crate) fn ensure_session(state: &AppState, headers: &HeaderMap) -> ApiResult<(Arc<Session>, HeaderMap)> {
     let mut set = HeaderMap::new();
     if let Some(s) = session(state, headers) {
         return Ok((s, set));
@@ -111,9 +129,7 @@ fn ensure_session(state: &AppState, headers: &HeaderMap) -> ApiResult<(Arc<Sessi
     let Some((token, s)) = state.sessions.create(state.store.get().max_sessions) else {
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "The server is full right now. Try again later"));
     };
-    let secure = if is_https(headers) { "; Secure" } else { "" };
-    let value = format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax{secure}");
-    set.insert(header::SET_COOKIE, HeaderValue::from_str(&value).expect("cookie is ASCII"));
+    set.insert(header::SET_COOKIE, session_cookie(&token, headers));
     Ok((s, set))
 }
 
@@ -191,6 +207,11 @@ async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Respo
         "freqMinMhz": FREQ_MIN_MHZ,
         "freqMaxMhz": FREQ_MAX_MHZ,
         "region": region,
+        "auth": {
+            "discord": discord::configured(&state.store),
+            "loginRequired": discord::policy(&state.store),
+            "user": discord::login_name(&state, &headers).map(|name| json!({ "name": name })),
+        },
         "limits": {
             "maxAreaKm2": s.max_area_km2,
             "maxRadiusKm": s.max_radius_km,
@@ -221,9 +242,10 @@ async fn plan_data(State(state): Shared, ApiJson(a): ApiJson<ProjectArgs>) -> Ap
 fn accepted(job: Result<Arc<jobs::Job>, Refused>, set: HeaderMap) -> ApiResult<Response> {
     match job {
         Ok(j) => Ok((StatusCode::ACCEPTED, set, Json(json!({ "jobId": j.id }))).into_response()),
-        Err(Refused::AlreadyActive) => {
-            Err(ApiError::new(StatusCode::CONFLICT, "You already have a job running. Wait for it to finish"))
-        }
+        Err(Refused::AlreadyActive) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "You already have a job running, here or in another browser. Wait for it to finish",
+        )),
         Err(Refused::QueueFull) => {
             Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "The queue is full. Try again in a few minutes"))
         }
@@ -458,21 +480,28 @@ async fn wrong_method() -> ApiError {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    let api = Router::new()
-        .route("/health", get(health))
-        .route("/web_config", post(web_config))
-        .route("/node_catalog", post(node_catalog))
-        .route("/plan_data", post(plan_data))
+    let gate = |at| axum::middleware::from_fn_with_state((state.clone(), at), discord::gate);
+    let compute = Router::new()
         .route("/fetch_data", post(fetch_data))
-        .route("/data_status", post(data_status))
-        .route("/elevation_at", post(elevation_at))
         .route("/analyze_link", post(analyze_link))
         .route("/run_coverage", post(run_coverage))
+        .route("/import_antenna", post(import_antenna))
+        .route_layer(gate(LoginRequired::Compute));
+    let read = Router::new()
+        .route("/node_catalog", post(node_catalog))
+        .route("/plan_data", post(plan_data))
+        .route("/data_status", post(data_status))
+        .route("/elevation_at", post(elevation_at))
         .route("/coverage_value_at", post(coverage_value_at))
         .route("/antenna_catalog", post(antenna_catalog))
         .route("/antenna_pattern", post(antenna_pattern))
-        .route("/import_antenna", post(import_antenna))
         .route("/jobs/{id}", get(job_status))
+        .route_layer(gate(LoginRequired::All));
+    let api = compute
+        .merge(read)
+        .route("/health", get(health))
+        .route("/web_config", post(web_config))
+        .route("/logout", post(discord::logout))
         .route("/cache_info", post(cache_info))
         .route("/clear_cache", post(clear_cache))
         .route("/admin/status", post(admin::status))
@@ -480,8 +509,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/logout", post(admin::logout))
         .route("/admin/overview", post(admin::overview))
         .route("/admin/settings", post(admin::save_settings))
+        .route("/admin/discord_secret", post(admin::set_discord_secret))
+        .route("/admin/users", post(admin::users))
+        .route("/admin/block_user", post(admin::block_user))
         .method_not_allowed_fallback(wrong_method)
         .route("/{*rest}", any(not_found))
+        .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
+    let auth = Router::new()
+        .route("/auth/discord/login", get(discord::login))
+        .route("/auth/discord/callback", get(discord::callback))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
     // no-cache still allows 304 answers, and a deploy shows up at once.
     let files = Router::new()
@@ -499,6 +535,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     };
     Router::new()
         .nest("/api", api)
+        .merge(auth)
         .merge(files)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(fixed("x-content-type-options", "nosniff"))

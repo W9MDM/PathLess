@@ -9,7 +9,7 @@
     body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
     [hidden] { display: none !important; }
     .field { display: grid; grid-template-columns: 1fr 12rem; gap: .25rem 1rem; align-items: center; margin: .5rem 0; }
-    input:not([type=checkbox]) { font: inherit; width: 100%; box-sizing: border-box; padding: .35rem .5rem; }
+    input:not([type=checkbox]), select { font: inherit; width: 100%; box-sizing: border-box; padding: .35rem .5rem; }
     fieldset { margin: 1rem 0; border: 1px solid #8886; border-radius: 6px; }
     #dem label { margin-right: 1rem; }
     button { font: inherit; padding: .4rem .9rem; margin: .25rem .25rem .25rem 0; }
@@ -34,6 +34,14 @@
       <button id="clear" type="button">Clear terrain cache</button>
       <button id="logout" type="button">Log out</button>
     </p>
+    <h2>Discord login</h2>
+    <p id="discord-state"></p>
+    <form id="discord-secret">
+      <label class="field">Discord client secret <input id="secret" type="password" autocomplete="off" maxlength="200" required></label>
+      <p>Stored encrypted. It is never shown again, only replaced or removed.</p>
+      <button>Save secret</button>
+      <button id="remove-secret" type="button">Remove secret</button>
+    </form>
     <h2>Settings</h2>
     <p>Limits apply to new requests as soon as you save. The 902 to 928 MHz band is fixed.</p>
     <form id="settings">
@@ -47,10 +55,29 @@
         <label class="field">North (degrees) <input type="number" name="north" step="any" required></label>
         <label class="field">Margin around it (km) <input type="number" name="bufferKm" step="any" min="0" required></label>
       </fieldset>
+      <fieldset id="login-settings">
+        <legend>Discord login</legend>
+        <label class="field">Public address of this site <input name="publicBaseUrl" maxlength="200" placeholder="https://plan.example.org"></label>
+        <label class="field">Discord client ID <input name="discordClientId" inputmode="numeric" maxlength="20"></label>
+        <label class="field">Login needed for
+          <select name="loginRequired">
+            <option value="compute">Calculations, downloads and imports</option>
+            <option value="all">Everything</option>
+            <option value="none">Nothing</option>
+          </select>
+        </label>
+      </fieldset>
       <div id="fields"></div>
       <fieldset id="dem"><legend>Terrain resolutions offered</legend></fieldset>
       <button>Save settings</button>
     </form>
+    <h2>Discord users</h2>
+    <form id="find-users">
+      <label class="field">Name or Discord ID <input id="search" maxlength="100"></label>
+      <button>Search</button>
+    </form>
+    <p id="user-count"></p>
+    <table><thead><tr><th>Name</th><th>Discord ID</th><th>First login (UTC)</th><th>Last login (UTC)</th><th></th></tr></thead><tbody id="users"></tbody></table>
     <h2>Recent activity (UTC)</h2>
     <table><thead><tr><th>Time</th><th>Action</th><th>Detail</th></tr></thead><tbody id="audit"></tbody></table>
   </div>

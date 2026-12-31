@@ -47,6 +47,25 @@ pub struct Held<T> {
     pub lease: Lease,
 }
 
+/// Who a session belongs to, from Discord.
+#[derive(Clone)]
+pub struct Login {
+    pub user_id: String,
+    pub name: String,
+    /// The login ends then, however active it is.
+    pub until: Instant,
+    /// And after this long without a request.
+    pub idle: Duration,
+}
+
+/// A login that was sent to Discord and has not come back yet.
+pub struct PendingLogin {
+    pub state: String,
+    pub verifier: String,
+    pub return_to: String,
+    pub started: Instant,
+}
+
 pub struct SessionData {
     pub dataset: Option<Arc<Held<Dataset>>>,
     pub coverage: Option<Arc<Held<CoverageGrid>>>,
@@ -54,12 +73,21 @@ pub struct SessionData {
     pub antennas: Option<Arc<AntennaLibrary>>,
     /// The latest job; an older one is forgotten when the next is submitted.
     pub job: Option<Arc<Job>>,
+    pub login: Option<Login>,
+    pub pending_login: Option<PendingLogin>,
     last_active: Instant,
 }
 
 impl SessionData {
     pub fn busy(&self) -> bool {
         self.job.as_ref().is_some_and(|j| j.active())
+    }
+
+    fn drop_stale_login(&mut self) {
+        let idle = self.last_active.elapsed();
+        if self.login.as_ref().is_some_and(|l| idle >= l.idle || Instant::now() >= l.until) {
+            self.login = None;
+        }
     }
 
     fn empty(&self) -> bool {
@@ -76,6 +104,8 @@ impl Session {
             coverage: None,
             antennas: None,
             job: None,
+            login: None,
+            pending_login: None,
             last_active: Instant::now(),
         }))
     }
@@ -100,12 +130,35 @@ impl Sessions {
     /// The session for a cookie value, marked as active.
     pub fn get(&self, token: &str) -> Option<Arc<Session>> {
         let s = lock(&self.0).get(token).cloned()?;
-        s.data().last_active = Instant::now();
+        let mut d = s.data();
+        d.drop_stale_login();
+        d.last_active = Instant::now();
+        drop(d);
         Some(s)
     }
 
+    /// Give a session a new cookie value; the old one stops working at once.
+    pub fn rotate(&self, token: &str) -> Option<(String, Arc<Session>)> {
+        let mut map = lock(&self.0);
+        let s = map.remove(token)?;
+        let token = random_token();
+        map.insert(token.clone(), s.clone());
+        Some((token, s))
+    }
+
+    /// End every login of one user.
+    pub fn end_logins(&self, user_id: &str) {
+        for s in lock(&self.0).values() {
+            let mut d = s.data();
+            if d.login.as_ref().is_some_and(|l| l.user_id == user_id) {
+                d.login = None;
+            }
+        }
+    }
+
     /// Mint a session. At the cap the oldest session with nothing in it makes
-    /// way, then the oldest idle one; `None` if every session is in use.
+    /// way, then the oldest idle one, logged-in ones last; `None` if every
+    /// session is in use.
     pub fn create(&self, max: usize) -> Option<(String, Arc<Session>)> {
         let mut map = lock(&self.0);
         while map.len() >= max.max(1) {
@@ -114,8 +167,9 @@ impl Sessions {
                 .filter_map(|(token, s)| {
                     let d = s.data();
                     let idle = d.last_active.elapsed();
-                    (d.empty() || (!d.busy() && idle >= RECLAIM_AFTER))
-                        .then(|| ((!d.empty(), std::cmp::Reverse(idle)), token.clone()))
+                    let unused = d.empty() && d.login.is_none();
+                    (unused || (!d.busy() && idle >= RECLAIM_AFTER))
+                        .then(|| ((d.login.is_some(), !unused, std::cmp::Reverse(idle)), token.clone()))
                 })
                 .min()?
                 .1;
@@ -127,10 +181,17 @@ impl Sessions {
         Some((token, s))
     }
 
+    /// Forget idle sessions. A logged-in one only loses its data, so coming
+    /// back after lunch does not mean logging in again.
     pub fn expire(&self, idle: Duration) {
         lock(&self.0).retain(|_, s| {
-            let d = s.data();
-            d.busy() || d.last_active.elapsed() < idle
+            let mut d = s.data();
+            d.drop_stale_login();
+            if d.busy() || d.last_active.elapsed() < idle {
+                return true;
+            }
+            (d.dataset, d.coverage, d.antennas, d.job) = (None, None, None, None);
+            d.login.is_some()
         });
     }
 
@@ -200,6 +261,32 @@ mod tests {
         assert!(all.create(2).is_none());
         all.expire(Duration::ZERO);
         assert!(all.is_empty());
+    }
+
+    #[test]
+    fn logins_end_on_time_and_outlive_idle_data() {
+        let all = Sessions::default();
+        let (token, s) = all.create(2).unwrap();
+        let login = |until: Duration, idle: Duration| {
+            let until = Instant::now() + until;
+            Some(Login { user_id: "1".into(), name: "Ann".into(), until, idle })
+        };
+        let hour = Duration::from_secs(3600);
+        s.data().login = login(hour, hour);
+        s.data().antennas = Some(Arc::new(AntennaLibrary::load(None).unwrap()));
+        all.expire(Duration::ZERO);
+        assert!(all.get(&token).unwrap().data().login.is_some() && s.data().antennas.is_none());
+        for (until, idle) in [(Duration::ZERO, hour), (hour, Duration::ZERO)] {
+            s.data().login = login(until, idle);
+            assert!(all.get(&token).unwrap().data().login.is_none());
+        }
+        s.data().login = login(hour, hour);
+        let (new, _) = all.rotate(&token).unwrap();
+        assert!(all.get(&token).is_none() && all.get(&new).unwrap().data().login.is_some());
+        all.end_logins("2");
+        assert!(s.data().login.is_some());
+        all.end_logins("1");
+        assert!(s.data().login.is_none());
     }
 
     #[test]

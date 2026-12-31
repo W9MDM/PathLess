@@ -12,7 +12,8 @@ pathless-web serve --data-dir /var/lib/pathless --ui-dir /opt/pathless/ui --list
 ```
 
 `--ui-dir` is a copy of `app/ui`. The data folder holds `pathless.db` (settings,
-admin password hash, audit log) and `cache/` (terrain tiles). Keep the listener on
+admin password hash, Discord users, audit log), `pathless.key` (encrypts the stored
+Discord secret; back it up apart from the database) and `cache/` (terrain tiles). Keep the listener on
 localhost with a proxy or tunnel in front that sets `X-Forwarded-Proto` and the
 visitor's address.
 
@@ -30,6 +31,27 @@ read -rs P; printf %s "$P" | pathless-web set-admin-password --data-dir /var/lib
 ```
 
 All limits and the region are edited there and apply to new requests at once.
+
+## Discord login
+
+1. Create an application at <https://discord.com/developers/applications>.
+2. In `/admin`, save the site's public address, the client ID and the client secret.
+3. Add the redirect address shown there to the application's OAuth2 page.
+
+Until all three are saved, nothing needs a login. After that, by default the map is
+open and calculations, terrain downloads and antenna imports need a login, with one
+job at a time per person. The policy can also cover everything or nothing. Visitors
+must use the site at exactly the public address, because the login is tied to a
+cookie there.
+
+The server keeps each visitor's Discord ID, display name, first and last login and
+whether they are blocked. It asks for no email and keeps no Discord tokens. Logins
+end after a set idle time or age, on logout, when the user is blocked, and when the
+server restarts.
+
+`GET /auth/discord/login?return=<path>` starts a login and `POST /api/logout` ends
+one. A failed login returns with `?login=failed` or `?login=blocked`. A refused call
+is a 401 with `"loginRequired": true`.
 
 ## Fill the cache ahead of time
 

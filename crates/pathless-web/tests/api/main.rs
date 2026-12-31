@@ -1,6 +1,8 @@
 //! The HTTP API end to end, offline: terrain tiles are written into the cache
 //! up front, so nothing is downloaded.
 
+mod discord_login;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt as _;
 use pathless_data::{cache, BBox, DataManager, DemResolution};
+use pathless_web::discord::Endpoints;
 use pathless_web::settings::{Region, Settings, Store};
 use pathless_web::{admin, router, AppState};
 use serde_json::{json, Value};
@@ -49,13 +52,18 @@ impl Reply {
 
 impl Server {
     fn new() -> Server {
+        Self::with_discord(Endpoints::default())
+    }
+
+    fn with_discord(endpoints: Endpoints) -> Server {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("pathless-web-api-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("ui")).unwrap();
         std::fs::write(dir.join("ui/index.html"), "<title>PathLess</title>").unwrap();
-        let state = AppState::new(Store::in_memory().unwrap(), dir.join("cache"), dir.join("ui")).unwrap();
+        let state = AppState::with_discord(Store::in_memory().unwrap(), dir.join("cache"), dir.join("ui"), endpoints);
+        let state = state.unwrap();
         Server { app: router(state.clone()), state, dir }
     }
 

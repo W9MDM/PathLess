@@ -1,4 +1,4 @@
-//! Operator settings, the admin password hash and the audit log, in SQLite.
+//! Operator settings, secrets, visitor accounts and the audit log, in SQLite.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::lock;
+use crate::secrets::Keyring;
 
 /// Where the service may be used: a named box plus a margin around it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,10 +64,27 @@ impl Region {
     }
 }
 
+/// What needs a Discord login, once Discord is set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoginRequired {
+    None,
+    /// Jobs, link analysis and antenna imports.
+    Compute,
+    All,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     pub region: Region,
+    /// Origin visitors use, such as `https://plan.example.org`. Redirects to
+    /// Discord are built from this, never from the request.
+    pub public_base_url: String,
+    pub discord_client_id: String,
+    pub login_required: LoginRequired,
+    pub login_idle_hours: u64,
+    pub login_max_hours: u64,
     pub max_area_km2: f64,
     pub max_radius_km: f64,
     pub min_resolution_m: f64,
@@ -92,6 +110,11 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             region: Region::default(),
+            public_base_url: String::new(),
+            discord_client_id: String::new(),
+            login_required: LoginRequired::Compute,
+            login_idle_hours: 7 * 24,
+            login_max_hours: 30 * 24,
             max_area_km2: 20_000.0,
             max_radius_km: 60.0,
             min_resolution_m: 10.0,
@@ -149,6 +172,8 @@ pub const FIELDS: &[Field] = &[
     field("maxCacheMb", "Terrain tile cache on disk (MB)", 100.0, 10_000_000.0),
     field("maxSessions", "Visitor sessions", 1.0, 100_000.0),
     field("sessionIdleMinutes", "Session idle time (minutes)", 1.0, 10_080.0),
+    field("loginIdleHours", "Discord login ends after this long unused (hours)", 1.0, 8_760.0),
+    field("loginMaxHours", "Discord login ends after this long in any case (hours)", 1.0, 8_760.0),
     field("maxRunningFetches", "Terrain downloads at once", 1.0, 16.0),
     field("maxRunningCoverages", "Coverage runs at once", 1.0, 16.0),
     field("maxQueuedJobs", "Jobs waiting in each queue", 1.0, 1_000.0),
@@ -167,8 +192,27 @@ impl Settings {
         if self.dem_resolutions.is_empty() {
             return Err("Choose at least one terrain resolution".into());
         }
+        if !self.public_base_url.is_empty() {
+            base_origin(&self.public_base_url)?;
+        }
+        let id = &self.discord_client_id;
+        if !id.is_empty() && !(id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())) {
+            return Err("Discord client ID: use the number from the Discord developer portal".into());
+        }
         self.region.validate()
     }
+}
+
+/// The origin of a public base URL: https, or http on this machine for testing.
+pub fn base_origin(text: &str) -> Result<String, String> {
+    let bad = || "Public address: use the site's address only, such as https://plan.example.org".to_string();
+    let u = url::Url::parse(text).map_err(|_| bad())?;
+    let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let plain = u.username().is_empty() && u.password().is_none() && u.query().is_none() && u.fragment().is_none();
+    if !(u.scheme() == "https" || (u.scheme() == "http" && local)) || !plain || u.path() != "/" {
+        return Err(bad());
+    }
+    Ok(u.origin().ascii_serialization())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,12 +223,35 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
+/// Someone who has logged in with Discord.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub id: String,
+    pub name: String,
+    /// UTC, `YYYY-MM-DD HH:MM:SS`.
+    pub first_login: String,
+    pub last_login: String,
+    pub blocked: bool,
+}
+
+#[derive(Clone)]
+pub enum Secret {
+    Missing,
+    /// Stored, but the key file has changed since.
+    Unreadable,
+    Set(String),
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
+    keyring: Keyring,
     current: RwLock<Arc<Settings>>,
+    discord_secret: RwLock<Secret>,
 }
 
 const PASSWORD_KEY: &str = "password_hash";
+const DISCORD_SECRET: &str = "discord_client_secret";
 
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -194,14 +261,14 @@ impl Store {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
-        Self::init(conn)
+        Self::init(conn, Keyring::open(&path.with_extension("key"))?)
     }
 
     pub fn in_memory() -> anyhow::Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, Keyring::ephemeral()?)
     }
 
-    fn init(conn: Connection) -> anyhow::Result<Self> {
+    fn init(conn: Connection, keyring: Keyring) -> anyhow::Result<Self> {
         // The password subcommand writes while the server has the file open.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
@@ -212,10 +279,101 @@ impl Store {
                  at TEXT NOT NULL DEFAULT (datetime('now')),
                  action TEXT NOT NULL,
                  detail TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS users (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 first_login TEXT NOT NULL DEFAULT (datetime('now')),
+                 last_login TEXT NOT NULL DEFAULT (datetime('now')),
+                 blocked INTEGER NOT NULL DEFAULT 0
              );",
         )?;
         let settings = Self::load(&conn)?;
-        Ok(Store { conn: Mutex::new(conn), current: RwLock::new(Arc::new(settings)) })
+        let sealed: Option<Vec<u8>> = conn
+            .query_row("SELECT value FROM secrets WHERE key = ?1", params![DISCORD_SECRET], |r| r.get(0))
+            .optional()?;
+        let secret = match sealed {
+            None => Secret::Missing,
+            Some(b) => keyring.open_sealed(DISCORD_SECRET, &b).map_or(Secret::Unreadable, Secret::Set),
+        };
+        Ok(Store {
+            conn: Mutex::new(conn),
+            keyring,
+            current: RwLock::new(Arc::new(settings)),
+            discord_secret: RwLock::new(secret),
+        })
+    }
+
+    pub fn discord_secret(&self) -> Secret {
+        self.discord_secret.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Store the Discord client secret encrypted, or remove it.
+    pub fn set_discord_secret(&self, secret: Option<&str>) -> anyhow::Result<()> {
+        {
+            let conn = lock(&self.conn);
+            match secret {
+                Some(s) => conn.execute(
+                    "INSERT INTO secrets (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![DISCORD_SECRET, self.keyring.seal(DISCORD_SECRET, s)?],
+                )?,
+                None => conn.execute("DELETE FROM secrets WHERE key = ?1", params![DISCORD_SECRET])?,
+            };
+        }
+        *self.discord_secret.write().unwrap_or_else(|e| e.into_inner()) =
+            secret.map_or(Secret::Missing, |s| Secret::Set(s.to_string()));
+        self.audit("discord secret", if secret.is_some() { "set" } else { "removed" })
+    }
+
+    /// Record a login. A blocked user is left as they were; `false` for them.
+    pub fn record_login(&self, id: &str, name: &str) -> anyhow::Result<bool> {
+        let rows = lock(&self.conn).execute(
+            "INSERT INTO users (id, name) VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, last_login = datetime('now') WHERE blocked = 0",
+            params![id, name],
+        )?;
+        Ok(rows == 1)
+    }
+
+    pub fn is_blocked(&self, id: &str) -> anyhow::Result<bool> {
+        let blocked = lock(&self.conn)
+            .query_row("SELECT blocked FROM users WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        Ok(blocked.unwrap_or(false))
+    }
+
+    /// `false` if there is no such user.
+    pub fn set_blocked(&self, id: &str, blocked: bool) -> anyhow::Result<bool> {
+        let rows = lock(&self.conn).execute("UPDATE users SET blocked = ?2 WHERE id = ?1", params![id, blocked])?;
+        if rows == 0 {
+            return Ok(false);
+        }
+        self.audit(if blocked { "block" } else { "unblock" }, &format!("Discord user {id}"))?;
+        Ok(true)
+    }
+
+    /// Users whose name contains `search` or whose id is `search`, latest login
+    /// first, and how many there are in all.
+    pub fn users(&self, search: &str, n: usize) -> anyhow::Result<(Vec<User>, u64)> {
+        let conn = lock(&self.conn);
+        let mut q = conn.prepare(
+            "SELECT id, name, first_login, last_login, blocked FROM users
+             WHERE ?1 = '' OR id = ?1 OR instr(lower(name), lower(?1)) > 0
+             ORDER BY last_login DESC, id LIMIT ?2",
+        )?;
+        let rows = q.query_map(params![search, n as i64], |r| {
+            Ok(User {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                first_login: r.get(2)?,
+                last_login: r.get(3)?,
+                blocked: r.get(4)?,
+            })
+        })?;
+        let total = conn.query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))?;
+        Ok((rows.collect::<Result<_, _>>()?, total as u64))
     }
 
     /// Stored values over the defaults. A stored set that no longer validates
@@ -328,7 +486,45 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(*store.get(), Settings { max_radius_km: 12.0, ..Settings::default() });
         assert_eq!(store.password_hash().unwrap(), None);
+        store.set_discord_secret(Some("hush-hush")).unwrap();
         drop(store);
+
+        // Encrypted on disk, readable with the key file, reported without it.
+        assert!(!std::fs::read(&path).unwrap().windows(9).any(|w| w == b"hush-hush"));
+        assert!(matches!(Store::open(&path).unwrap().discord_secret(), Secret::Set(s) if s == "hush-hush"));
+        std::fs::remove_file(path.with_extension("key")).unwrap();
+        assert!(matches!(Store::open(&path).unwrap().discord_secret(), Secret::Unreadable));
+        std::fs::remove_file(path.with_extension("key")).unwrap();
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn base_url_is_an_https_origin() {
+        assert_eq!(base_origin("https://Plan.example.org/").unwrap(), "https://plan.example.org");
+        assert_eq!(base_origin("http://127.0.0.1:8080").unwrap(), "http://127.0.0.1:8080");
+        for bad in [
+            "http://plan.example.org",
+            "https://plan.example.org/app",
+            "https://a:b@plan.example.org",
+            "https://plan.example.org/?x=1",
+            "plan.example.org",
+            "javascript:alert(1)",
+        ] {
+            assert!(base_origin(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn users_are_recorded_and_blocked() {
+        let store = Store::in_memory().unwrap();
+        assert!(store.record_login("1", "Ann").unwrap());
+        assert!(store.record_login("1", "Anna").unwrap());
+        assert!(store.set_blocked("1", true).unwrap() && !store.set_blocked("2", true).unwrap());
+        assert!(store.is_blocked("1").unwrap() && !store.is_blocked("2").unwrap());
+        assert!(!store.record_login("1", "Other").unwrap());
+        let (users, total) = store.users("ann", 10).unwrap();
+        assert_eq!((users.len(), total, users[0].name.as_str(), users[0].blocked), (1, 1, "Anna", true));
+        assert!(store.users("zzz", 10).unwrap().0.is_empty());
+        assert!(store.set_blocked("1", false).unwrap() && store.record_login("1", "Anna").unwrap());
     }
 }

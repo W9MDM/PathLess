@@ -37,8 +37,55 @@ function on(id, event, action) {
   });
 }
 
+function cells(...items) {
+  const row = document.createElement('tr');
+  for (const item of items) {
+    const cell = document.createElement('td');
+    cell.append(item);
+    row.append(cell);
+  }
+  return row;
+}
+
+function showDiscord(d) {
+  const secret = {
+    missing: 'No client secret is saved.',
+    unreadable: 'The saved client secret cannot be read because the key file changed. Enter it again.',
+    set: 'A client secret is saved.',
+  }[d.secret];
+  $('discord-state').textContent = [
+    d.configured ? 'Discord login is on.'
+      : 'Discord login is not set up, so nothing on this site needs a login, whatever is chosen below. '
+        + 'It needs the public address, the client ID and the client secret.',
+    secret,
+    d.redirectUri ? `Add this redirect address in the Discord developer portal: ${d.redirectUri}` : '',
+  ].join(' ');
+}
+
+async function loadUsers() {
+  const { users, total } = await call('admin/users', { search: $('search').value });
+  $('user-count').textContent = `Showing ${users.length} of ${total} users, latest login first.`;
+  $('users').replaceChildren(...users.map((u) => {
+    const button = Object.assign(document.createElement('button'), {
+      type: 'button', textContent: u.blocked ? 'Unblock' : 'Block',
+    });
+    button.addEventListener('click', async () => {
+      try {
+        await call('admin/block_user', { id: u.id, blocked: !u.blocked });
+        await loadUsers();
+        say(u.blocked ? `${u.name} can log in again.` : `${u.name} is blocked and logged out.`);
+      } catch (err) {
+        say(err.message);
+      }
+    });
+    return cells(u.name, u.id, u.firstLogin, u.lastLogin, button);
+  }));
+}
+
 async function load() {
-  const [o, cache] = await Promise.all([call('admin/overview'), call('cache_info')]);
+  const [o, cache] = await Promise.all([call('admin/overview'), call('cache_info'), loadUsers()]);
+  showDiscord(o.discord);
+  for (const i of $('login-settings').querySelectorAll('input, select')) i.value = o.settings[i.name];
   const mb = (b) => `${Math.round(b / 1e6).toLocaleString()} MB`;
   $('usage').textContent =
     `Version ${o.version}. ${o.sessions} sessions, ${mb(o.memoryBytes)} in memory, ${mb(cache.bytes)} of cached tiles.`;
@@ -61,13 +108,7 @@ async function load() {
     }), ` ${name}`);
     $('dem').append(label);
   }
-  $('audit').replaceChildren(...o.audit.map((a) => {
-    const row = document.createElement('tr');
-    for (const text of [a.at, a.action, a.detail]) {
-      row.append(Object.assign(document.createElement('td'), { textContent: text }));
-    }
-    return row;
-  }));
+  $('audit').replaceChildren(...o.audit.map((a) => cells(a.at, a.action, a.detail)));
   show('main');
 }
 
@@ -83,12 +124,29 @@ on('settings', 'submit', async () => {
   for (const i of $('region').querySelectorAll('input')) {
     settings.region[i.name] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? Number(i.value) : i.value;
   }
+  for (const i of $('login-settings').querySelectorAll('input, select')) settings[i.name] = i.value.trim();
   for (const i of $('fields').querySelectorAll('input')) settings[i.name] = Number(i.value);
   settings.demResolutions = [...$('dem').querySelectorAll('input:checked')].map((i) => i.value);
   await call('admin/settings', { settings });
   await load();
   say('Settings saved.');
 });
+
+on('discord-secret', 'submit', async () => {
+  const secret = $('secret').value;
+  $('secret').value = '';
+  await call('admin/discord_secret', { secret });
+  await load();
+  say('Client secret saved.');
+});
+
+on('remove-secret', 'click', async () => {
+  await call('admin/discord_secret', { secret: null });
+  await load();
+  say('Client secret removed. Discord login is off.');
+});
+
+on('find-users', 'submit', loadUsers);
 
 on('clear', 'click', async () => {
   await call('clear_cache');

@@ -1,9 +1,11 @@
 //! PathLess as a multi-user web service for the 902 to 928 MHz ISM band.
 
 pub mod admin;
+pub mod discord;
 pub mod jobs;
 pub mod prefetch;
 pub mod routes;
+mod secrets;
 pub mod session;
 pub mod settings;
 pub mod state;

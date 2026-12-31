@@ -1,7 +1,7 @@
 //! Background jobs. Requests through the proxy are cut off after about 100 s,
 //! so terrain downloads and coverage runs are queued and polled.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -77,6 +77,8 @@ struct Lane {
 pub struct Queue {
     fetch: Mutex<Lane>,
     coverage: Mutex<Lane>,
+    /// The active job of each logged-in user, whichever session it came from.
+    by_user: Mutex<HashMap<String, Arc<Job>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,7 +109,8 @@ impl Queue {
     }
 }
 
-/// Queue work for a session. `work` gets the job so it can report progress.
+/// Queue work for a session, one job at a time for it and for its user.
+/// `work` gets the job so it can report progress.
 pub fn submit<F>(
     state: &Arc<AppState>,
     session: &Session,
@@ -123,6 +126,12 @@ where
         if s.busy() {
             return Err(Refused::AlreadyActive);
         }
+        let user = s.login.as_ref().map(|l| l.user_id.clone());
+        let mut by_user = lock(&state.jobs.by_user);
+        by_user.retain(|_, j| j.active());
+        if user.as_ref().is_some_and(|u| by_user.contains_key(u)) {
+            return Err(Refused::AlreadyActive);
+        }
         let mut lane = lock(state.jobs.lane(kind));
         if lane.running >= kind.slots(&settings) && lane.waiting.len() >= settings.max_queued_jobs {
             return Err(Refused::QueueFull);
@@ -131,6 +140,9 @@ where
         let job = Arc::new(Job { id: random_token(), kind, status: Mutex::new(status) });
         lane.waiting.push_back((job.clone(), Box::pin(work(job.clone()))));
         s.job = Some(job.clone());
+        if let Some(u) = user {
+            by_user.insert(u, job.clone());
+        }
         job
     };
     pump(state, kind);

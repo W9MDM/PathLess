@@ -9,6 +9,7 @@ use pathless_engine::DataManager;
 use tokio::sync::{RwLock, Semaphore};
 
 use crate::admin::AdminAuth;
+use crate::discord::{Discord, Endpoints};
 use crate::jobs::Queue;
 use crate::session::{MemoryBudget, Sessions};
 use crate::settings::Store;
@@ -26,12 +27,24 @@ pub struct AppState {
     /// Bounds the short computations that run inside a request.
     pub short_work: Semaphore,
     pub admin: AdminAuth,
+    pub discord: Discord,
     pub ui_dir: PathBuf,
     pub started: Instant,
 }
 
 impl AppState {
     pub fn new(store: Store, cache_dir: PathBuf, ui_dir: PathBuf) -> anyhow::Result<Arc<Self>> {
+        Self::with_discord(store, cache_dir, ui_dir, Endpoints::default())
+    }
+
+    /// For tests, which log in against a stand-in. No setting or flag leads here.
+    #[doc(hidden)]
+    pub fn with_discord(
+        store: Store,
+        cache_dir: PathBuf,
+        ui_dir: PathBuf,
+        endpoints: Endpoints,
+    ) -> anyhow::Result<Arc<Self>> {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         Ok(Arc::new(AppState {
             store,
@@ -43,6 +56,7 @@ impl AppState {
             cache_gate: RwLock::new(()),
             short_work: Semaphore::new(cores * 2),
             admin: AdminAuth::default(),
+            discord: Discord::new(endpoints)?,
             ui_dir,
             started: Instant::now(),
         }))

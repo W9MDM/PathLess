@@ -15,8 +15,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use subtle::ConstantTimeEq as _;
 
+use crate::discord;
 use crate::routes::{cookie, is_https, ApiError, ApiJson, ApiResult};
-use crate::settings::{Settings, FIELDS};
+use crate::settings::{Secret, Settings, FIELDS};
 use crate::state::AppState;
 use crate::{lock, random_token};
 
@@ -36,27 +37,39 @@ struct AdminSession {
     last_active: Instant,
 }
 
-#[derive(Default)]
-struct Throttle {
+/// Counts tries per address and overall in a fixed window.
+pub(crate) struct Throttle {
+    per_address: u32,
+    overall: u32,
     window: Option<Instant>,
     total: u32,
     by_address: HashMap<IpAddr, u32>,
 }
 
-#[derive(Default)]
 pub struct AdminAuth {
     sessions: Mutex<HashMap<String, AdminSession>>,
     throttle: Mutex<Throttle>,
 }
 
+impl Default for AdminAuth {
+    fn default() -> Self {
+        let throttle = Mutex::new(Throttle::new(TRIES_PER_ADDRESS, TRIES_TOTAL));
+        AdminAuth { sessions: Mutex::default(), throttle }
+    }
+}
+
 impl Throttle {
-    /// Counted before the password is checked, so parallel guesses count too.
-    fn admit(&mut self, ip: IpAddr) -> bool {
+    pub fn new(per_address: u32, overall: u32) -> Self {
+        Throttle { per_address, overall, window: None, total: 0, by_address: HashMap::new() }
+    }
+
+    /// Called before the try is checked, so parallel guesses count too.
+    pub fn admit(&mut self, ip: IpAddr) -> bool {
         if self.window.is_none_or(|w| w.elapsed() >= THROTTLE_WINDOW) {
-            *self = Throttle { window: Some(Instant::now()), ..Throttle::default() };
+            *self = Throttle { window: Some(Instant::now()), ..Throttle::new(self.per_address, self.overall) };
         }
         let tries = self.by_address.get(&ip).copied().unwrap_or(0);
-        if tries >= TRIES_PER_ADDRESS || self.total >= TRIES_TOTAL {
+        if tries >= self.per_address || self.total >= self.overall {
             return false;
         }
         self.by_address.insert(ip, tries + 1);
@@ -64,7 +77,7 @@ impl Throttle {
         true
     }
 
-    fn forgive(&mut self, ip: IpAddr) {
+    pub fn forgive(&mut self, ip: IpAddr) {
         let tries = self.by_address.remove(&ip).unwrap_or(0);
         self.total = self.total.saturating_sub(tries);
     }
@@ -86,7 +99,7 @@ fn verify(password: &str, hash: &str) -> bool {
 }
 
 /// The visitor's address. Forwarding headers count only from a proxy on this machine.
-fn client_ip(ext: &Extensions, headers: &HeaderMap) -> IpAddr {
+pub(crate) fn client_ip(ext: &Extensions, headers: &HeaderMap) -> IpAddr {
     let peer = ext.get::<ConnectInfo<SocketAddr>>().map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |c| c.0.ip());
     if !peer.is_loopback() {
         return peer;
@@ -185,11 +198,82 @@ pub async fn overview(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     Ok(Json(json!({
         "settings": &*state.store.get(),
         "fields": FIELDS,
+        "discord": discord_view(&state),
         "audit": state.store.recent_audit(50).map_err(internal)?,
         "sessions": state.sessions.len(),
         "memoryBytes": state.memory.used(),
         "version": env!("CARGO_PKG_VERSION"),
     })))
+}
+
+/// How far the Discord setup is. The secret itself never leaves the server.
+fn discord_view(state: &AppState) -> Value {
+    json!({
+        "configured": discord::configured(&state.store),
+        "redirectUri": discord::redirect_uri(&state.store),
+        "secret": match state.store.discord_secret() {
+            Secret::Missing => "missing",
+            Secret::Unreadable => "unreadable",
+            Secret::Set(_) => "set",
+        },
+    })
+}
+
+#[derive(Deserialize)]
+pub struct DiscordSecret {
+    /// `null` removes it.
+    secret: Option<String>,
+}
+
+pub async fn set_discord_secret(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<DiscordSecret>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&state, &headers)?;
+    let secret = body.secret.as_deref().map(str::trim);
+    if secret.is_some_and(|s| s.is_empty() || s.len() > 200 || !s.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err(ApiError::bad("That is not a Discord client secret"));
+    }
+    state.store.set_discord_secret(secret).map_err(internal)?;
+    Ok(Json(discord_view(&state)))
+}
+
+#[derive(Deserialize)]
+pub struct FindUsers {
+    #[serde(default)]
+    search: String,
+}
+
+pub async fn users(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<FindUsers>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&state, &headers)?;
+    let (users, total) = state.store.users(body.search.trim(), 200).map_err(internal)?;
+    Ok(Json(json!({ "users": users, "total": total })))
+}
+
+#[derive(Deserialize)]
+pub struct BlockUser {
+    id: String,
+    blocked: bool,
+}
+
+pub async fn block_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<BlockUser>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&state, &headers)?;
+    if !state.store.set_blocked(&body.id, body.blocked).map_err(internal)? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown user"));
+    }
+    if body.blocked {
+        state.sessions.end_logins(&body.id);
+    }
+    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]
@@ -235,7 +319,7 @@ mod tests {
 
     #[test]
     fn throttle_limits_one_address_and_the_total() {
-        let mut t = Throttle::default();
+        let mut t = Throttle::new(TRIES_PER_ADDRESS, TRIES_TOTAL);
         let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(192, 0, 2, n));
         for _ in 0..TRIES_PER_ADDRESS {
             assert!(t.admit(ip(1)));
