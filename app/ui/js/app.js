@@ -433,6 +433,9 @@ function renderProjectPanel(panel) {
     <div class="card">
       ${row('Elevation resolution', `<select data-bind="data.demResolution">${opts(dems, p.data.demResolution)}</select>`)}
       ${row('Use NLCD clutter', '<input type="checkbox" data-bind="data.useClutter">')}
+      ${webConfig()?.surface === false ? '' : `${row('Measured trees and buildings', '<input type="checkbox" data-bind="data.useSurface">')}
+      <p class="note">Heights measured from the air in summer 2025, in Indiana only. Elsewhere the typical height for the land cover is used.
+      Source: <a href="https://www.indianamap.org" target="_blank" rel="noopener noreferrer">Indiana Geographic Information Office</a>, building outlines also by the Polis Center.</p>`}
       <div class="btnrow">
         <button id="plan-data">Check what's needed</button>
         <button id="fetch-data" class="primary">⇩ Fetch data</button>
@@ -442,8 +445,10 @@ function renderProjectPanel(panel) {
         <table class="kv">
           <tr><td>Elevation tiles</td><td class="num">${plan.elevation.tileCount} (${plan.elevation.cached} cached)</td></tr>
           <tr><td>Elevation pixels</td><td class="num">${(plan.elevation.totalPixels / 1e6).toFixed(1)} M</td></tr>
-          <tr><td>Est. download</td><td class="num">${fmtBytes(plan.elevation.estimatedBytes + (plan.landcover?.estimatedBytes || 0))}</td></tr>
+          <tr><td>Est. download</td><td class="num">${fmtBytes(plan.elevation.estimatedBytes + (plan.landcover?.estimatedBytes || 0) + (plan.surface?.estimatedBytes || 0) + (plan.buildings?.estimatedBytes || 0))}</td></tr>
           ${plan.landcover ? `<tr><td>Land-cover tiles</td><td class="num">${plan.landcover.tileCount} (${plan.landcover.cached} cached)</td></tr>` : ''}
+          ${plan.surface ? `<tr><td>Measured height tiles</td><td class="num">${plan.surface.tileCount} (${plan.surface.cached} cached)</td></tr>` : ''}
+          ${plan.buildings ? `<tr><td>Building tiles</td><td class="num">${plan.buildings.tileCount} (${plan.buildings.cached} cached)</td></tr>` : ''}
         </table>
         ${(plan.warnings || []).map((w) => `<p class="note">⚠ ${esc(w)}</p>`).join('')}` : ''}
       ${ds ? `
@@ -453,6 +458,7 @@ function renderProjectPanel(panel) {
           <tr><td>Pixel size</td><td class="num">~${fmt(ds.elevation.pixelM, 1)} m</td></tr>
           <tr><td>Elevation range</td><td class="num">${fmt(ds.elevation.minM, 0)} – ${fmt(ds.elevation.maxM, 0)} m</td></tr>
           ${ds.landcover ? `<tr><td>Land cover</td><td class="num">${ds.landcover.width} × ${ds.landcover.height} px</td></tr>` : ''}
+          ${ds.surface ? `<tr><td>Measured heights</td><td class="num">${fmt(ds.surface.knownPct, 0)}% of the area, up to ${fmt(ds.surface.tallestM, 0)} m</td></tr>` : ''}
         </table>` : '<p class="note">No terrain loaded yet.</p>'}
     </div>
     ${saved && cfg.auth?.discord === true ? '<h3>My saved plans</h3><div class="card" id="saved-plans"></div>' : ''}
@@ -503,7 +509,8 @@ async function fetchData() {
   try {
     state.dataStatus = await call('fetch_data', { project: state.project });
     state.plan = null;
-    toast('Terrain data ready', 'ok');
+    const notes = state.dataStatus.warnings || [];
+    toast(['Terrain data ready', ...notes].join('. '), notes.length ? undefined : 'ok');
     invalidateLinks();
     renderMap();
     await refreshGroundElevations();

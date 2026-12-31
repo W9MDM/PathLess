@@ -31,7 +31,7 @@ fn dataset(ridge_m: f32, forest: bool) -> Dataset {
         }
     }
     let landcover = forest.then(|| Raster::filled(N, N, geo, 41u8, Some(0)));
-    Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover }
+    Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover, surface: None }
 }
 
 fn site(id: &str, lat: f64, lon: f64, height: f64, antenna: Value) -> Value {

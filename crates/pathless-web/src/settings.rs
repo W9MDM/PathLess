@@ -86,6 +86,8 @@ pub struct Settings {
     pub login_idle_hours: u64,
     pub login_max_hours: u64,
     pub node_layers_enabled: bool,
+    /// Measured tree and building heights from the State of Indiana.
+    pub surface_enabled: bool,
     /// A HopWatch server's public address. Empty until the operator sets one.
     pub node_feed_url: String,
     pub node_poll_minutes: u64,
@@ -127,6 +129,7 @@ impl Default for Settings {
             login_idle_hours: 7 * 24,
             login_max_hours: 30 * 24,
             node_layers_enabled: true,
+            surface_enabled: true,
             node_feed_url: String::new(),
             node_poll_minutes: 5,
             node_retention_days: 30,

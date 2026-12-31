@@ -26,7 +26,7 @@ fn dataset() -> Dataset {
             landcover.data[i] = 41;
         }
     }
-    Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover: Some(landcover) }
+    Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover: Some(landcover), surface: None }
 }
 
 fn project(resolution_m: f64, radius_km: f64) -> Project {

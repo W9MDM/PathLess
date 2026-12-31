@@ -284,7 +284,7 @@ fn submit<R: Serialize + Send + 'static>(
             let loaded = load_terrain(&state, &session, &project, bbox, false, progress).await;
             let trim = state.clone();
             let _ = tokio::task::spawn_blocking(move || trim.trim_cache()).await;
-            let held = loaded.map_err(|e| state.public_error(e))?;
+            let (held, missing) = loaded.map_err(|e| state.public_error(e))?;
             let result = tokio::task::spawn_blocking(move || {
                 let result = work(&project, &held.value, &job, &session)?;
                 Ok::<_, anyhow::Error>(serde_json::to_value(result)?)
@@ -297,6 +297,7 @@ fn submit<R: Serialize + Send + 'static>(
                 })?
                 .map_err(|e| state.public_error(e))?;
             notes.push(note);
+            notes.extend(missing);
             if let Some(w) = result["warnings"].as_array_mut() {
                 w.extend(notes.into_iter().map(Value::from));
             }

@@ -1,6 +1,7 @@
 //! `DataManager`: plans, downloads, caches and mosaics terrain and land-cover tiles.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::cache;
 use crate::grid::{DemResolution, PixelWindow, TileGrid};
 use crate::http::Http;
-use crate::sources::{nlcd_wcs, usgs3dep, ElevationSource, LandCoverSource};
+use crate::sources::{average_down, in_buildings, in_surface, nlcd_wcs, usgs3dep, ElevationSource, LandCoverSource};
 use crate::types::{BBox, Raster};
 use crate::{Error, Result};
 
@@ -22,6 +23,10 @@ pub const DEFAULT_CONCURRENCY: usize = 4;
 pub enum DataKind {
     Elevation,
     LandCover,
+    /// Tops of trees, buildings and open ground above sea level (Indiana).
+    Surface,
+    /// Percent of each cell covered by buildings (Indiana).
+    Buildings,
 }
 
 /// One cache tile needed for a request.
@@ -30,7 +35,7 @@ pub struct TileRequest {
     pub kind: DataKind,
     /// Source id (cache directory), e.g. "3dep" or "nlcd".
     pub source: String,
-    /// DEM resolution (elevation tiles only).
+    /// DEM resolution (all but land-cover tiles).
     pub resolution: Option<DemResolution>,
     /// Global tile column (eastward from -180°).
     pub tx: i64,
@@ -63,6 +68,18 @@ pub struct TilePlan {
     pub exceeds_limit: bool,
 }
 
+/// A mosaic that may have holes, and how many of its tiles could not be downloaded.
+pub struct Partial<T> {
+    pub raster: Raster<T>,
+    pub missing: usize,
+    pub total: usize,
+}
+
+/// Downloads of the state's data stop after this many failed tiles in one fetch.
+const MAX_STATE_FAILURES: usize = 2;
+/// And after this long, for each layer. A calculation can go on without them.
+const STATE_TIME_LIMIT: Duration = Duration::from_secs(300);
+
 /// Progress report passed to fetch callbacks.
 ///
 /// Stages: `"plan"`, `"download"` (done/total = tiles), `"mosaic"`, `"done"`.
@@ -92,6 +109,8 @@ pub struct DataManager {
     http: Http,
     elevation_source: ElevationSource,
     landcover_source: LandCoverSource,
+    /// Addresses of the surface model and the building layers.
+    state_servers: [String; 2],
     max_mosaic_pixels: u64,
 }
 
@@ -111,6 +130,7 @@ impl DataManager {
             http: Http::new(DEFAULT_CONCURRENCY)?,
             elevation_source: ElevationSource::default(),
             landcover_source: LandCoverSource::default(),
+            state_servers: [in_surface::EXPORT_URL.into(), in_buildings::SERVICES.into()],
             max_mosaic_pixels: DEFAULT_MAX_MOSAIC_PIXELS,
         })
     }
@@ -137,6 +157,13 @@ impl DataManager {
         self
     }
 
+    /// For tests: another address for the surface model and the building layers.
+    #[doc(hidden)]
+    pub fn with_state_servers(mut self, surface: &str, buildings: &str) -> Self {
+        self.state_servers = [surface.into(), buildings.into()];
+        self
+    }
+
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
     }
@@ -159,6 +186,30 @@ impl DataManager {
 
     fn landcover_dir(&self) -> PathBuf {
         self.cache_dir.join(self.landcover_source.id()).join("1s")
+    }
+
+    fn state_plan(&self, area: &BBox, res: DemResolution, kind: DataKind) -> TilePlan {
+        let (id, bytes) = match kind {
+            DataKind::Buildings => (in_buildings::ID, in_buildings::estimated_tile_download_bytes(res)),
+            _ => (in_surface::ID, in_surface::estimated_tile_download_bytes(res)),
+        };
+        let dir = self.cache_dir.join(id).join(res.id());
+        let mut plan = self.make_plan(area, res.grid(), kind, id, Some(res), &dir, bytes);
+        plan.tiles.retain(|t| t.bbox.intersects(&in_surface::COVERAGE));
+        plan.cached = plan.tiles.iter().filter(|t| t.cached).count();
+        plan.to_download = plan.tiles.len() - plan.cached;
+        plan.estimated_bytes = plan.to_download as u64 * bytes;
+        plan
+    }
+
+    /// Surface model tiles that cover `area`. None are planned outside Indiana.
+    pub fn plan_surface(&self, area: &BBox, res: DemResolution) -> TilePlan {
+        self.state_plan(area, res, DataKind::Surface)
+    }
+
+    /// Building tiles that cover `area`. None are planned outside Indiana.
+    pub fn plan_buildings(&self, area: &BBox, res: DemResolution) -> TilePlan {
+        self.state_plan(area, res, DataKind::Buildings)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -255,8 +306,81 @@ impl DataManager {
         Ok(())
     }
 
+    /// Work out a 1 arc-second tile of the state's data from cached 1/3 arc-second tiles, if
+    /// all of them are there. Saves the download on a server that has the region prefetched.
+    fn build_from_finer(&self, t: &TileRequest) -> Option<Vec<f32>> {
+        const RATIO: usize = 3;
+        if t.resolution != Some(DemResolution::ArcSec1) {
+            return None;
+        }
+        let fine = self.state_plan(&t.bbox, DemResolution::ArcSecThird, t.kind);
+        if fine.tiles.is_empty() || fine.to_download > 0 {
+            return None;
+        }
+        let (grid, fine_grid) = (DemResolution::ArcSec1.grid(), DemResolution::ArcSecThird.grid());
+        let (n, fine_n) = (grid.tile_px as usize, fine_grid.tile_px as usize);
+        let part = fine_n / RATIO;
+        let to = grid.tile_window(t.tx, t.ty);
+        // Parts of the tile outside the state have no finer tile.
+        let mut out = vec![if t.kind == DataKind::Buildings { 0.0 } else { f32::NAN }; n * n];
+        for f in &fine.tiles {
+            let bytes = std::fs::read(&f.path).ok()?;
+            let data = if t.kind == DataKind::Buildings {
+                cache::decode_u8(&bytes, 0).ok()?.1.into_iter().map(f32::from).collect()
+            } else {
+                cache::decode_f32(&bytes).ok()?.1
+            };
+            let data = average_down(&data, fine_n, RATIO, 0.5);
+            let from = fine_grid.tile_window(f.tx, f.ty);
+            let x = usize::try_from(from.col0 / RATIO as i64 - to.col0).ok()?;
+            let y = usize::try_from(from.row0 / RATIO as i64 - to.row0).ok()?;
+            for (r, row) in data.chunks_exact(part).enumerate() {
+                let at = (y + r) * n + x;
+                out.get_mut(at..at + part)?.copy_from_slice(row);
+            }
+        }
+        Some(out)
+    }
+
+    async fn state_tile(&self, t: &TileRequest, res: DemResolution) -> Result<u64> {
+        let (me, request) = (self.clone(), t.clone());
+        let ready = tokio::task::spawn_blocking(move || me.build_from_finer(&request))
+            .await
+            .map_err(|e| Error::Cache(e.to_string()))?;
+        let header = cache::TileHeader::new("", &t.source, res.grid(), t.tx, t.ty);
+        let (path, http) = (t.path.clone(), &self.http);
+        type Encode = Box<dyn FnOnce() -> Result<Vec<u8>> + Send>;
+        let (encode, nbytes): (Encode, u64) = if t.kind == DataKind::Buildings {
+            let (data, nbytes) = match ready {
+                Some(d) => (d.iter().map(|v| v.round() as u8).collect(), 0),
+                None => in_buildings::fetch_tile(http, &self.state_servers[1], res, t.tx, t.ty).await?,
+            };
+            (Box::new(move || cache::encode_u8(header, &data, 0)), nbytes)
+        } else {
+            let (data, nbytes) = match ready {
+                Some(d) => (d, 0),
+                None => in_surface::fetch_tile(http, &self.state_servers[0], res, t.tx, t.ty).await?,
+            };
+            (Box::new(move || cache::encode_f32(header, &data)), nbytes)
+        };
+        tokio::task::spawn_blocking(move || cache::write_atomic(&path, &encode()?))
+            .await
+            .map_err(|e| Error::Cache(e.to_string()))??;
+        Ok(nbytes)
+    }
+
+    /// Download one tile of a [`plan_surface`](Self::plan_surface) or
+    /// [`plan_buildings`](Self::plan_buildings) plan into the cache.
+    pub async fn cache_state_tile(&self, t: &TileRequest) -> Result<()> {
+        self.download_tile(t).await.map(|_| ())
+    }
+
     async fn download_tile(&self, t: &TileRequest) -> Result<u64> {
         match t.kind {
+            DataKind::Surface | DataKind::Buildings => {
+                let res = t.resolution.ok_or_else(|| Error::InvalidInput("surface tile without resolution".into()))?;
+                self.state_tile(t, res).await
+            }
             DataKind::Elevation => {
                 let res =
                     t.resolution.ok_or_else(|| Error::InvalidInput("elevation tile without resolution".into()))?;
@@ -287,11 +411,13 @@ impl DataManager {
     }
 
     /// Download all uncached tiles of `plan` (bounded concurrency). Successfully downloaded
-    /// tiles are kept even if others fail.
+    /// tiles are kept even if others fail. Gives up after `max_failures`, or as soon as a
+    /// server asks to slow down; tiles not tried by then count as failed.
     async fn download_missing(
         &self,
         plan: &TilePlan,
         label: &str,
+        max_failures: usize,
         progress: &(impl Fn(Progress) + Send + Sync),
     ) -> Result<u64> {
         // Owned requests: a closure over `&&TileRequest` returning an async block
@@ -328,6 +454,10 @@ impl DataManager {
                     failed += 1;
                     first_err.get_or_insert_with(|| e.to_string());
                     progress(Progress::new("download", done, total, bytes, format!("{label} tile failed: {e}")));
+                    if failed >= max_failures || matches!(e, Error::RateLimited(_)) {
+                        failed += total - done;
+                        break;
+                    }
                 }
             }
         }
@@ -368,7 +498,7 @@ impl DataManager {
                 plan.mosaic_height
             ),
         ));
-        let bytes = self.download_missing(&plan, "elevation", &progress).await?;
+        let bytes = self.download_missing(&plan, "elevation", usize::MAX, &progress).await?;
         progress(Progress::new("mosaic", 0, plan.tiles.len(), bytes, "Assembling elevation mosaic"));
         let grid = res.grid();
         let win = grid.window(area);
@@ -409,7 +539,7 @@ impl DataManager {
                 plan.mosaic_height
             ),
         ));
-        let bytes = self.download_missing(&plan, "land-cover", &progress).await?;
+        let bytes = self.download_missing(&plan, "land-cover", usize::MAX, &progress).await?;
         progress(Progress::new("mosaic", 0, plan.tiles.len(), bytes, "Assembling land-cover mosaic"));
         let grid = self.landcover_source.grid();
         let win = grid.window(area);
@@ -421,6 +551,66 @@ impl DataManager {
         .map_err(|e| Error::Cache(e.to_string()))??;
         progress(Progress::new("done", plan.tiles.len(), plan.tiles.len(), bytes, "Land cover ready"));
         Ok(raster)
+    }
+
+    /// The part of a state layer that could be had. Fails only when no tile is there at all.
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_state<T: Copy + Send + 'static>(
+        &self,
+        area: &BBox,
+        plan: TilePlan,
+        res: DemResolution,
+        label: &str,
+        fill: T,
+        decode: impl Fn(&[u8]) -> Result<Vec<T>> + Send + 'static,
+        progress: impl Fn(Progress) + Send + Sync,
+    ) -> Result<Partial<T>> {
+        self.check_area(area, &plan, Some(res))?;
+        let total = plan.tiles.len();
+        let download = self.download_missing(&plan, label, MAX_STATE_FAILURES, &progress);
+        let failed = match tokio::time::timeout(STATE_TIME_LIMIT, download).await {
+            Ok(r) => r.err(),
+            Err(_) => Some(Error::Service(format!("{label} tiles took too long"))),
+        };
+        if let Some(e) = &failed {
+            tracing::warn!("{label} data incomplete: {e}");
+        }
+        let tiles: Vec<_> = plan.tiles.into_iter().filter(|t| t.path.is_file()).map(|t| (t.tx, t.ty, t.path)).collect();
+        let missing = total - tiles.len();
+        if let Some(e) = failed.filter(|_| tiles.is_empty()) {
+            return Err(e);
+        }
+        progress(Progress::new("mosaic", 0, total, 0, format!("Assembling {label}")));
+        let grid = res.grid();
+        let win = grid.window(area);
+        let raster = tokio::task::spawn_blocking(move || mosaic(grid, win, tiles, fill, None, decode))
+            .await
+            .map_err(|e| Error::Cache(e.to_string()))??;
+        progress(Progress::new("done", total, total, 0, format!("{label} ready")));
+        Ok(Partial { raster, missing, total })
+    }
+
+    /// Mean height of the surface (trees, roofs, open ground) in each cell of the elevation
+    /// grid, in metres above NAVD88. NaN for voids, tiles that failed and outside Indiana.
+    pub async fn fetch_surface(
+        &self,
+        area: &BBox,
+        res: DemResolution,
+        progress: impl Fn(Progress) + Send + Sync,
+    ) -> Result<Partial<f32>> {
+        let decode = |b: &[u8]| cache::decode_f32(b).map(|(_, d)| d);
+        self.fetch_state(area, self.plan_surface(area, res), res, "surface height", f32::NAN, decode, progress).await
+    }
+
+    /// Percent of each cell of the elevation grid covered by buildings. 0 outside Indiana.
+    pub async fn fetch_buildings(
+        &self,
+        area: &BBox,
+        res: DemResolution,
+        progress: impl Fn(Progress) + Send + Sync,
+    ) -> Result<Partial<u8>> {
+        let decode = |b: &[u8]| cache::decode_u8(b, 0).map(|(_, d)| d);
+        self.fetch_state(area, self.plan_buildings(area, res), res, "building", 0u8, decode, progress).await
     }
 
     /// Total size of all files under the cache directory.
@@ -441,7 +631,7 @@ impl DataManager {
     /// Delete all cached tiles of every known source. Only the source sub-directories
     /// this crate creates are removed, never other files in the cache directory.
     pub fn clear_cache(&self) -> Result<()> {
-        for id in [ElevationSource::Usgs3dep.id(), LandCoverSource::Nlcd.id()] {
+        for id in [ElevationSource::Usgs3dep.id(), LandCoverSource::Nlcd.id(), in_surface::ID, in_buildings::ID] {
             let d = self.cache_dir.join(id);
             if d.exists() {
                 std::fs::remove_dir_all(&d)?;
@@ -540,6 +730,78 @@ mod tests {
         assert!(m.cache_size_bytes() > 0);
         m.clear_cache().unwrap();
         assert_eq!(m.cache_size_bytes(), 0);
+        let _ = std::fs::remove_dir_all(m.cache_dir());
+    }
+
+    #[test]
+    fn state_tiles_are_only_planned_in_indiana_and_built_from_finer_ones() {
+        let m = tmp_manager("state");
+        let away = BBox::new(-105.26, 39.99, -105.24, 40.01);
+        assert!(m.plan_surface(&away, DemResolution::ArcSec1).tiles.is_empty());
+        let area = BBox::new(-86.4, 39.6, -86.1, 39.9);
+        let (coarse, fine_res) = (m.plan_surface(&area, DemResolution::ArcSec1), DemResolution::ArcSecThird);
+        assert_eq!((coarse.tiles.len(), coarse.to_download), (1, 1));
+        assert!(m.build_from_finer(&coarse.tiles[0]).is_none(), "nothing is cached yet");
+
+        // Each 1/3 arc-second row holds its global row number, so its place can be checked.
+        let grid = fine_res.grid();
+        let tp = grid.tile_px as usize;
+        let box1 = coarse.tiles[0].bbox;
+        for t in m.plan_surface(&box1, fine_res).tiles {
+            let row0 = grid.tile_window(t.tx, t.ty).row0;
+            let data: Vec<f32> = (0..tp * tp).map(|i| (row0 + (i / tp) as i64) as f32).collect();
+            let h = cache::TileHeader::new("f32", &t.source, grid, t.tx, t.ty);
+            cache::write_atomic(&t.path, &cache::encode_f32(h, &data).unwrap()).unwrap();
+        }
+        for t in m.plan_buildings(&box1, fine_res).tiles {
+            let data: Vec<u8> = (0..tp * tp).map(|i| if i % tp % 3 == 0 { 90 } else { 0 }).collect();
+            let h = cache::TileHeader::new("u8", &t.source, grid, t.tx, t.ty);
+            cache::write_atomic(&t.path, &cache::encode_u8(h, &data, 0).unwrap()).unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let s = rt.block_on(m.fetch_surface(&area, DemResolution::ArcSec1, |_| {})).unwrap();
+        assert_eq!((s.missing, s.total), (0, 1));
+        let first = DemResolution::ArcSec1.grid().window(&area).row0 as f32;
+        for y in [0usize, 450, 1079] {
+            assert_eq!(s.raster.get(3, y), Some((first + y as f32) * 3.0 + 1.0));
+        }
+        let b = rt.block_on(m.fetch_buildings(&area, DemResolution::ArcSec1, |_| {})).unwrap();
+        assert!(b.raster.data.iter().all(|v| *v == 30));
+        m.clear_cache().unwrap();
+        assert_eq!(m.cache_size_bytes(), 0);
+        let _ = std::fs::remove_dir_all(m.cache_dir());
+    }
+
+    /// Answers every request with `reply` and counts them.
+    fn stand_in(reply: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = s.write_all(reply.as_bytes());
+            }
+        });
+        (url, count)
+    }
+
+    #[test]
+    fn a_state_server_that_is_busy_is_left_alone() {
+        let (url, count) = stand_in("HTTP/1.1 429 Slow down\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let m = tmp_manager("busy").with_state_servers(&url, &url);
+        let area = BBox::new(-86.9, 39.1, -85.9, 40.1);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let r = rt.block_on(m.fetch_surface(&area, DemResolution::ArcSecThird, |_| {}));
+        let Err(Error::Download { failed, total, first }) = r else { panic!("expected a failed download") };
+        assert!(failed == total && total > 50 && first.contains("slow down"), "{failed} of {total}: {first}");
+        let asked = count.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(asked <= DEFAULT_CONCURRENCY, "{asked} requests");
         let _ = std::fs::remove_dir_all(m.cache_dir());
     }
 

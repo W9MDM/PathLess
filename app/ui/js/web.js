@@ -34,6 +34,7 @@ export function allowedDem(cfg) {
 export function newWebProject(cfg) {
   const p = newProject();
   p.coverage.frequencyMhz = defaultFrequency(cfg);
+  p.data.useSurface = cfg.surface === true;
   // LoRa receivers work far below the levels the desktop legend covers.
   p.coverage.legend = p.coverage.legend.map((e, i) => ({ ...e, value: -80 - 10 * i }));
   fixProblems(p, cfg);
@@ -199,6 +200,7 @@ export function cleanProject(raw, cfg) {
     data: {
       demResolution: oneOf(raw.data?.demResolution, DEM_IDS, base.data.demResolution),
       useClutter: bool(raw.data?.useClutter, base.data.useClutter),
+      useSurface: bool(raw.data?.useSurface, base.data.useSurface),
     },
     env: {
       climate: oneOf(env.climate, CLIMATES.map(([id]) => id), base.env.climate),

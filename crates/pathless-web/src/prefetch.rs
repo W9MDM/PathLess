@@ -18,11 +18,18 @@ pub struct Plan {
     pub resolution: DemResolution,
     pub elevation: TilePlan,
     pub landcover: TilePlan,
+    /// Measured heights and building outlines, unless they are switched off.
+    pub state: Option<[TilePlan; 2]>,
 }
 
-/// Uncompressed size, which is the most the tiles can take on disk.
+/// The most the tiles can take on disk: their uncompressed size. The state's tiles are
+/// rounded, and take about 1.2 bytes a cell for heights and 0.4 for buildings at most.
 fn disk_bytes(tiles: &[TileRequest]) -> u64 {
-    let size = |t: &TileRequest| if t.kind == DataKind::Elevation { 4 } else { 1 };
+    let size = |t: &TileRequest| match t.kind {
+        DataKind::Elevation => 4,
+        DataKind::Surface => 2,
+        DataKind::LandCover | DataKind::Buildings => 1,
+    };
     tiles.iter().map(|t| u64::from(t.width) * u64::from(t.height) * size(t)).sum()
 }
 
@@ -33,11 +40,16 @@ impl Plan {
         }
         let area = settings.region.outer();
         let resolution = dem_resolution(choice);
-        Ok(Plan { resolution, elevation: dm.plan_elevation(&area, resolution), landcover: dm.plan_landcover(&area) })
+        let state = settings
+            .surface_enabled
+            .then(|| [dm.plan_surface(&area, resolution), dm.plan_buildings(&area, resolution)]);
+        let (elevation, landcover) = (dm.plan_elevation(&area, resolution), dm.plan_landcover(&area));
+        Ok(Plan { resolution, elevation, landcover, state })
     }
 
     pub fn disk_mb(&self) -> f64 {
-        (disk_bytes(&self.elevation.tiles) + disk_bytes(&self.landcover.tiles)) as f64 / MB
+        let plans = [&self.elevation, &self.landcover].into_iter().chain(self.state.iter().flatten());
+        plans.map(|p| disk_bytes(&p.tiles)).sum::<u64>() as f64 / MB
     }
 
     pub fn describe(&self, settings: &Settings) -> String {
@@ -52,13 +64,18 @@ impl Plan {
             )
         };
         let r = &settings.region;
-        [
+        let mut lines = vec![
             format!("Region: {} plus {} km", r.name, r.buffer_km),
             line(&format!("Elevation ({})", self.resolution.id()), &self.elevation),
             line("Land cover", &self.landcover),
-            format!("Total: at most {:.0} MB on disk; the cache limit is {} MB", self.disk_mb(), settings.max_cache_mb),
-        ]
-        .join("\n")
+        ];
+        if let Some([heights, buildings]) = &self.state {
+            lines.push(line("Measured heights", heights));
+            lines.push(line("Buildings", buildings));
+        }
+        let (most, limit) = (self.disk_mb(), settings.max_cache_mb);
+        lines.push(format!("Total: at most {most:.0} MB on disk; the cache limit is {limit} MB"));
+        lines.join("\n")
     }
 }
 
@@ -73,19 +90,22 @@ pub async fn run(dm: &DataManager, settings: &Settings, plan: Plan) -> anyhow::R
         );
     }
     let resolution = plan.resolution;
+    let state = plan.state.into_iter().flatten().flat_map(|p| p.tiles);
     let missing: Vec<TileRequest> =
-        plan.elevation.tiles.into_iter().chain(plan.landcover.tiles).filter(|t| !t.cached).collect();
+        plan.elevation.tiles.into_iter().chain(plan.landcover.tiles).chain(state).filter(|t| !t.cached).collect();
     let total = missing.len();
     let mut waiting = missing.into_iter();
     let dm = Arc::new(dm.clone());
     let mut running = JoinSet::new();
     let (mut done, mut failed, mut in_a_row) = (0usize, 0usize, 0usize);
+    let mut told_to_wait = false;
     loop {
-        while running.len() < DEFAULT_CONCURRENCY && in_a_row < MAX_FAILURES_IN_A_ROW {
+        while running.len() < DEFAULT_CONCURRENCY && in_a_row < MAX_FAILURES_IN_A_ROW && !told_to_wait {
             let Some(t) = waiting.next() else { break };
             let dm = dm.clone();
             running.spawn(async move {
                 match t.kind {
+                    DataKind::Surface | DataKind::Buildings => dm.cache_state_tile(&t).await,
                     DataKind::Elevation => dm.fetch_elevation(&t.bbox, resolution, |_| {}).await.map(|_| ()),
                     DataKind::LandCover => dm.fetch_landcover(&t.bbox, |_| {}).await.map(|_| ()),
                 }
@@ -100,6 +120,7 @@ pub async fn run(dm: &DataManager, settings: &Settings, plan: Plan) -> anyhow::R
             Err(e) => {
                 failed += 1;
                 in_a_row += 1;
+                told_to_wait |= matches!(e, pathless_data::Error::RateLimited(_));
                 eprintln!("tile failed: {e}");
             }
         }

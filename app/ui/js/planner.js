@@ -182,7 +182,7 @@ export function createPlanner(ctx) {
   /** Everything in the project that changes the result, to notice stale ones. */
   function fingerprint(kind, ids) {
     const p = ctx.project();
-    return JSON.stringify([p.env, p.data.useClutter, ids.map((id) => {
+    return JSON.stringify([p.env, p.data.useClutter, p.data.useSurface, ids.map((id) => {
       const s = site(id);
       return s && [s.lat, s.lon, s.antennaHeightM, s.antennaId, s.azimuthDeg, s.downtiltDeg, s.txPowerDbm, s.lineLossDb, s.otherLossDb, s.rxSensitivityDbm];
     })]);

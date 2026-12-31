@@ -4,6 +4,8 @@
 //! and a `fetch_*_tile` implementation that returns exactly `tile_px * tile_px` values
 //! aligned to the grid (resample with [`resample_nearest`] if the upstream grid differs).
 
+pub mod in_buildings;
+pub mod in_surface;
 pub mod nlcd_wcs;
 pub mod usgs3dep;
 
@@ -170,9 +172,38 @@ pub fn resample_nearest<T: Copy>(src: &Raster<T>, dst: &GeoTransform, w: usize, 
     out
 }
 
+/// Mean of each `k`×`k` block of an `n`×`n` image, leaving out NaN. A block with fewer than
+/// `min_valid` (0 to 1) valid samples gives NaN.
+pub fn average_down(fine: &[f32], n: usize, k: usize, min_valid: f64) -> Vec<f32> {
+    let m = n / k;
+    let need = (min_valid * (k * k) as f64).ceil().max(1.0) as u32;
+    let mut out = Vec::with_capacity(m * m);
+    let mut sums = vec![(0f64, 0u32); m];
+    for rows in fine.chunks_exact(n * k) {
+        sums.fill((0.0, 0));
+        for row in rows.chunks_exact(n) {
+            for (s, block) in sums.iter_mut().zip(row.chunks_exact(k)) {
+                for v in block.iter().filter(|v| !v.is_nan()) {
+                    *s = (s.0 + f64::from(*v), s.1 + 1);
+                }
+            }
+        }
+        out.extend(sums.iter().map(|(sum, c)| if *c >= need { (sum / f64::from(*c)) as f32 } else { f32::NAN }));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn averages_blocks_and_needs_enough_of_them() {
+        let x = f32::NAN;
+        let fine = [1.0, 3.0, x, x, 5.0, 7.0, x, 8.0, x, x, 1.0, x, x, 2.0, 5.0, x];
+        let r = average_down(&fine, 4, 2, 0.5);
+        assert!(r[0] == 4.0 && r[1].is_nan() && r[2].is_nan() && r[3] == 3.0, "{r:?}");
+    }
 
     #[test]
     fn resample() {

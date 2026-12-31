@@ -137,8 +137,11 @@ image of what is covered now and by each spot.
 pathless-web prefetch --data-dir /var/lib/pathless --resolution arcSecThird --dry-run
 ```
 
-Leave out `--dry-run` to download. Run it again to continue after a stop. Do not
-clear the cache in the admin page while it runs.
+Leave out `--dry-run` to download. This also fetches the state's measured heights and
+building outlines, unless they are switched off in `/admin`. At 1/3 arc-second those are
+891 tiles each; the 1 arc-second ones are then worked out from them, without downloads.
+It stops at once when the state's server asks to slow down. Run it again to continue
+after a stop. Do not clear the cache in the admin page while it runs.
 
 ## API
 

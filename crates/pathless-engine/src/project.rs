@@ -43,6 +43,9 @@ pub enum DemChoice {
 pub struct DataSettings {
     pub dem_resolution: DemChoice,
     pub use_clutter: bool,
+    /// Measured tree and building heights where they exist (Indiana).
+    #[serde(default)]
+    pub use_surface: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +261,7 @@ mod tests {
         assert_eq!(p.env.clutter_height(41), 15.0);
         assert_eq!(p.env.clutter_table()[41], 15.0);
         assert_eq!(p.data.dem_resolution, DemChoice::ArcSecThird);
+        assert!(!p.data.use_surface);
         // Files saved before the setting existed.
         assert_eq!(p.env.clutter_model, ClutterModel::Itu);
         let solid = json.replace("\"model\": \"auto\"", "\"model\": \"auto\", \"clutterModel\": \"solid\"");
