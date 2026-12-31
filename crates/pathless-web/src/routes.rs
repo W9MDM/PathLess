@@ -27,6 +27,7 @@ use crate::admin;
 use crate::discord;
 use crate::jobs::{self, Kind, Refused};
 use crate::nodes;
+use crate::plan;
 use crate::session::{Held, Session};
 use crate::settings::LoginRequired;
 use crate::state::AppState;
@@ -36,7 +37,7 @@ pub(crate) const SESSION_COOKIE: &str = "pathless_session";
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_ANTENNA_BYTES: usize = 256 * 1024;
 const MAX_FILE_NAME_CHARS: usize = 100;
-const NODE_CATALOG: &str = include_str!("../data/mesh-nodes.json");
+pub(crate) const NODE_CATALOG: &str = include_str!("../data/mesh-nodes.json");
 
 /// MapLibre runs its workers from blobs and fetches tiles itself, so the tile
 /// hosts are needed for both images and connections.
@@ -216,6 +217,7 @@ async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Respo
         "limits": {
             "maxAreaKm2": s.max_area_km2,
             "maxRadiusKm": s.max_radius_km,
+            "maxPlannerKm": s.max_planner_km,
             "minResolutionM": s.min_resolution_m,
             "maxCoverageCells": s.max_coverage_cells,
             "maxSites": s.max_sites,
@@ -240,7 +242,7 @@ async fn plan_data(State(state): Shared, ApiJson(a): ApiJson<ProjectArgs>) -> Ap
     Ok(Json(plan))
 }
 
-fn accepted(job: Result<Arc<jobs::Job>, Refused>, set: HeaderMap) -> ApiResult<Response> {
+pub(crate) fn accepted(job: Result<Arc<jobs::Job>, Refused>, set: HeaderMap) -> ApiResult<Response> {
     match job {
         Ok(j) => Ok((StatusCode::ACCEPTED, set, Json(json!({ "jobId": j.id }))).into_response()),
         Err(Refused::AlreadyActive) => Err(ApiError::new(
@@ -276,6 +278,24 @@ async fn fetch_work(
     bbox: BBox,
     progress: impl Fn(Progress) + Send + Sync + Clone,
 ) -> anyhow::Result<Value> {
+    let held = load_terrain(state, session, project, bbox, true, progress).await?;
+    let status = held.value.status();
+    let mut d = session.data();
+    d.dataset = Some(Arc::new(held));
+    d.coverage = None;
+    Ok(serde_json::to_value(status)?)
+}
+
+/// Download what is missing and build the terrain for a box, within the time
+/// and memory limits. `replaces` says it takes the place of what is loaded.
+pub(crate) async fn load_terrain(
+    state: &Arc<AppState>,
+    session: &Arc<Session>,
+    project: &Project,
+    bbox: BBox,
+    replaces: bool,
+    progress: impl Fn(Progress) + Send + Sync + Clone,
+) -> anyhow::Result<Held<Dataset>> {
     let settings = state.store.get();
     let _gate = state.cache_gate.read().await;
     let dm = state.data();
@@ -285,16 +305,12 @@ async fn fetch_work(
     }
     let bytes = plan.elevation.total_pixels * 4 + plan.landcover.map_or(0, |l| l.total_pixels);
     let limit = settings.max_memory_mb * 1_000_000;
-    let lease = state.sessions.reserve(&state.memory, session, true, bytes, limit).map_err(anyhow::Error::msg)?;
+    let lease = state.sessions.reserve(&state.memory, session, replaces, bytes, limit).map_err(anyhow::Error::msg)?;
     let time_limit = Duration::from_secs(settings.fetch_timeout_minutes * 60);
     let value = tokio::time::timeout(time_limit, dataset::fetch_area(&dm, project, bbox, progress))
         .await
         .map_err(|_| anyhow::anyhow!("The download took too long. Finished tiles were kept, so try again"))??;
-    let status = value.status();
-    let mut d = session.data();
-    d.dataset = Some(Arc::new(Held { value, lease }));
-    d.coverage = None;
-    Ok(serde_json::to_value(status)?)
+    Ok(Held { value, lease })
 }
 
 const NO_TERRAIN: &str = "No terrain loaded. Fetch data first";
@@ -397,7 +413,7 @@ async fn analyze_link(
     report.map(Json).map_err(|e| ApiError::bad(state.public_error(e)))
 }
 
-fn library(state: &AppState, headers: &HeaderMap) -> Arc<AntennaLibrary> {
+pub(crate) fn library(state: &AppState, headers: &HeaderMap) -> Arc<AntennaLibrary> {
     session(state, headers).and_then(|s| s.data().antennas.clone()).unwrap_or_else(|| state.antennas.clone())
 }
 
@@ -486,6 +502,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/fetch_data", post(fetch_data))
         .route("/analyze_link", post(analyze_link))
         .route("/run_coverage", post(run_coverage))
+        .route("/plan_reach", post(plan::plan_reach))
+        .route("/plan_mesh", post(plan::plan_mesh))
         .route("/import_antenna", post(import_antenna))
         .route_layer(gate(LoginRequired::Compute));
     let read = Router::new()

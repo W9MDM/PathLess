@@ -13,9 +13,9 @@ use time::{Duration as Span, OffsetDateTime};
 use super::*;
 
 #[derive(Default)]
-struct Fake {
-    meshtastic: Mutex<Option<Value>>,
-    meshcore: Mutex<Option<Value>>,
+pub struct Fake {
+    pub meshtastic: Mutex<Option<Value>>,
+    pub meshcore: Mutex<Option<Value>>,
 }
 
 fn answer(v: &Mutex<Option<Value>>) -> Response {
@@ -27,23 +27,23 @@ fn answer(v: &Mutex<Option<Value>>) -> Response {
 }
 
 /// The feeds' own time format.
-fn ago(hours: i64) -> String {
+pub fn ago(hours: i64) -> String {
     let t = (OffsetDateTime::now_utc() - Span::hours(hours)).format(&Rfc3339).unwrap();
     format!("{}.000", t[..19].replace('T', " "))
 }
 
-fn tastic(id: u32, lat: f64, lon: f64, heard: &str) -> Value {
+pub fn tastic(id: u32, lat: f64, lon: f64, heard: &str) -> Value {
     json!({"node_id": id, "long_name": format!("node {id}"), "short_name": "n", "role": "ROUTER",
            "hw_model": "HELTEC_V3", "latitude": lat, "longitude": lon, "altitude_m": 190, "last_seen_at": heard,
            "battery": 88, "position_source": "gps"})
 }
 
-fn core(key: char, lat: Value, lon: Value, heard: &str, source_id: &str) -> Value {
+pub fn core(key: char, lat: Value, lon: Value, heard: &str, source_id: &str) -> Value {
     json!({"pubkey": key.to_string().repeat(64), "name": "rpt", "role": "repeater", "lat": lat, "lon": lon,
            "last_heard": heard, "source": "corescope", "source_id": source_id, "battery_mv": 4100})
 }
 
-async fn site() -> (Server, Arc<Fake>) {
+pub async fn site() -> (Server, Arc<Fake>) {
     let fake = Arc::new(Fake::default());
     let app = Router::new()
         .route("/api/v1/map", get(async |State(f): State<Arc<Fake>>| answer(&f.meshtastic)))

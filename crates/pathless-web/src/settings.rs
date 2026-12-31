@@ -94,6 +94,7 @@ pub struct Settings {
     pub node_rounding_m: f64,
     pub max_area_km2: f64,
     pub max_radius_km: f64,
+    pub max_planner_km: f64,
     pub min_resolution_m: f64,
     pub max_coverage_cells: u64,
     pub max_mosaic_pixels: u64,
@@ -109,6 +110,7 @@ pub struct Settings {
     pub session_idle_minutes: u64,
     pub max_running_fetches: usize,
     pub max_running_coverages: usize,
+    pub max_running_planners: usize,
     pub max_queued_jobs: usize,
     pub fetch_timeout_minutes: u64,
 }
@@ -129,6 +131,8 @@ impl Default for Settings {
             node_rounding_m: 0.0,
             max_area_km2: 20_000.0,
             max_radius_km: 60.0,
+            // About the largest circle whose 30 m terrain fits max_mosaic_pixels.
+            max_planner_km: 80.0,
             min_resolution_m: 10.0,
             max_coverage_cells: 3_000_000,
             max_mosaic_pixels: 40_000_000,
@@ -149,6 +153,7 @@ impl Default for Settings {
             session_idle_minutes: 60,
             max_running_fetches: 2,
             max_running_coverages: 1,
+            max_running_planners: 1,
             max_queued_jobs: 20,
             fetch_timeout_minutes: 20,
         }
@@ -171,6 +176,7 @@ const fn field(key: &'static str, label: &'static str, min: f64, max: f64) -> Fi
 pub const FIELDS: &[Field] = &[
     field("maxAreaKm2", "Largest study area (km2, bounding box)", 1.0, 200_000.0),
     field("maxRadiusKm", "Largest coverage radius (km)", 1.0, 300.0),
+    field("maxPlannerKm", "Longest link the planners look for (km)", 1.0, 300.0),
     field("minResolutionM", "Finest coverage grid (m)", 1.0, 1_000.0),
     // The engine silently coarsens grids above 4 million cells.
     field("maxCoverageCells", "Largest coverage grid (cells)", 10_000.0, 4_000_000.0),
@@ -191,6 +197,7 @@ pub const FIELDS: &[Field] = &[
     field("nodeRoundingM", "Round node positions to a grid of (m, 0 for exact)", 0.0, 50_000.0),
     field("maxRunningFetches", "Terrain downloads at once", 1.0, 16.0),
     field("maxRunningCoverages", "Coverage runs at once", 1.0, 16.0),
+    field("maxRunningPlanners", "Planner runs at once", 1.0, 16.0),
     field("maxQueuedJobs", "Jobs waiting in each queue", 1.0, 1_000.0),
     field("fetchTimeoutMinutes", "Terrain download time limit (minutes)", 1.0, 240.0),
 ];

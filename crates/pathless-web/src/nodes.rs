@@ -369,6 +369,11 @@ pub fn list(state: &AppState, network: &str, since: i64) -> anyhow::Result<Vec<N
     Ok(nodes.take(MAX_LISTED).collect())
 }
 
+/// The time `days` ago, for [`list`]; everything without a limit.
+pub fn since_days(days: Option<f64>) -> i64 {
+    days.map_or(i64::MIN, |d| now() - (d * DAY as f64) as i64)
+}
+
 pub fn networks() -> impl Iterator<Item = &'static str> {
     FEEDS.iter().map(|f| f.id)
 }

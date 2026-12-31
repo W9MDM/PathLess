@@ -16,11 +16,13 @@ use crate::settings::Settings;
 use crate::state::AppState;
 use crate::{lock, random_token};
 
-/// Downloads wait on the network and coverage on the CPU, so each has its own queue.
+/// Downloads wait on the network and coverage on the CPU, so each has its own
+/// queue. Planner jobs do both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Fetch,
     Coverage,
+    Planner,
 }
 
 impl Kind {
@@ -28,6 +30,7 @@ impl Kind {
         match self {
             Kind::Fetch => s.max_running_fetches,
             Kind::Coverage => s.max_running_coverages,
+            Kind::Planner => s.max_running_planners,
         }
     }
 }
@@ -77,6 +80,7 @@ struct Lane {
 pub struct Queue {
     fetch: Mutex<Lane>,
     coverage: Mutex<Lane>,
+    planner: Mutex<Lane>,
     /// The active job of each logged-in user, whichever session it came from.
     by_user: Mutex<HashMap<String, Arc<Job>>>,
 }
@@ -92,6 +96,7 @@ impl Queue {
         match kind {
             Kind::Fetch => &self.fetch,
             Kind::Coverage => &self.coverage,
+            Kind::Planner => &self.planner,
         }
     }
 

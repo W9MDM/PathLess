@@ -1,0 +1,370 @@
+//! Planner jobs: which known nodes a site would reach, and how a set of sites
+//! link up. Each job loads the terrain it needs beside whatever the visitor has
+//! loaded, and drops it when it is done.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::Response;
+use pathless_data::{geodesy, BBox, LatLon, Progress};
+use pathless_engine::dataset::{self, Dataset};
+use pathless_engine::lora::Modem;
+use pathless_engine::planner::{self, MeshRequest, RadioSettings, ReachRequest, TargetNode};
+use pathless_engine::project::{DemChoice, Project};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::admin::internal;
+use crate::jobs::{self, Job, Kind};
+use crate::nodes::{self, Node};
+use crate::routes::{
+    accepted, ensure_session, library, load_terrain, short, ApiError, ApiJson, ApiResult, NODE_CATALOG,
+};
+use crate::settings::Settings;
+use crate::state::AppState;
+use crate::validate;
+
+/// Around the outermost nodes, because a great circle bulges past their box.
+const PAD_M: f64 = 2_000.0;
+const FROM_CATALOG: &str = "Transmit power and antenna gain are the published figures where the hardware is known. \
+    Owners may have changed them";
+
+#[derive(Deserialize)]
+pub struct Args<T> {
+    project: Project,
+    request: T,
+}
+
+/// What to assume about a node when nothing better is known.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Defaults {
+    antenna_height_m: f64,
+    antenna_gain_dbi: f64,
+    tx_power_dbm: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reach {
+    site_id: String,
+    radio: RadioSettings,
+    max_distance_km: f64,
+    #[serde(default)]
+    site_noise_rise_db: Option<f64>,
+    /// Empty means every network.
+    #[serde(default)]
+    networks: Vec<String>,
+    /// Only nodes heard this recently; without it, every remembered node.
+    #[serde(default)]
+    max_age_days: Option<f64>,
+    defaults: Defaults,
+}
+
+/// Published figures for one hardware model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Hardware {
+    tx_power_dbm: Option<f64>,
+    antenna_gain_dbi: Option<f64>,
+}
+
+/// Hardware by the name a node reports. Some names cover several products; a
+/// figure they disagree on is left unknown.
+fn read_catalog(text: &str) -> HashMap<String, Hardware> {
+    let catalog: Value = serde_json::from_str(text).unwrap_or_default();
+    let mut out: HashMap<String, Hardware> = HashMap::new();
+    for node in catalog["nodes"].as_array().into_iter().flatten() {
+        let this = Hardware {
+            tx_power_dbm: node["txPowerDbm"].as_f64(),
+            antenna_gain_dbi: node["stockAntennaGainDbi"].as_f64(),
+        };
+        for model in node["hwModels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            out.entry(model.to_string())
+                .and_modify(|known| {
+                    known.tx_power_dbm = known.tx_power_dbm.filter(|v| Some(*v) == this.tx_power_dbm);
+                    known.antenna_gain_dbi = known.antenna_gain_dbi.filter(|v| Some(*v) == this.antenna_gain_dbi);
+                })
+                .or_insert(this);
+        }
+    }
+    out
+}
+
+static CATALOG: LazyLock<HashMap<String, Hardware>> = LazyLock::new(|| read_catalog(NODE_CATALOG));
+
+fn target(node: Node, catalog: &HashMap<String, Hardware>, defaults: Defaults) -> TargetNode {
+    let hardware = node.hw_model.as_ref().and_then(|m| catalog.get(m));
+    let mut assumed = vec!["antennaHeightM".to_string()];
+    let mut or_default = |known: Option<f64>, field: &str, default: f64| {
+        known.unwrap_or_else(|| {
+            assumed.push(field.to_string());
+            default
+        })
+    };
+    let antenna_gain_dbi =
+        or_default(hardware.and_then(|h| h.antenna_gain_dbi), "antennaGainDbi", defaults.antenna_gain_dbi);
+    let tx_power_dbm = or_default(hardware.and_then(|h| h.tx_power_dbm), "txPowerDbm", defaults.tx_power_dbm);
+    TargetNode {
+        id: node.id,
+        name: node.name,
+        lat: node.lat,
+        lon: node.lon,
+        antenna_height_m: defaults.antenna_height_m,
+        antenna_gain_dbi,
+        tx_power_dbm,
+        rx_sensitivity_dbm: None,
+        noise_rise_db: None,
+        position_approximate: node.position_approximate,
+        assumed,
+    }
+}
+
+fn check(p: &Project, s: &Settings, radio: &RadioSettings, max_distance_km: f64) -> Result<(), String> {
+    validate::project(p, s)?;
+    validate::band("Radio frequency", radio.frequency_mhz)?;
+    Modem { sf: radio.sf, bw_khz: radio.bw_khz }.validate().map_err(|e| e.to_string())?;
+    validate::range("Maximum distance (km)", max_distance_km, 0.1, s.max_planner_km)
+}
+
+/// The terrain a job loads: a box, and the project with the resolution to use.
+struct Terrain {
+    bbox: BBox,
+    project: Project,
+    note: String,
+}
+
+/// The box around `points`, at the project's resolution or the finest coarser
+/// one that fits the terrain limit.
+fn terrain(mut project: Project, points: &[LatLon], s: &Settings) -> Result<Terrain, String> {
+    let bbox = BBox::from_polygon(points).ok_or("Nothing to load terrain for")?.expand_m(PAD_M);
+    let bbox = if s.region.enabled { bbox.intersection(&s.region.outer()).unwrap_or(bbox) } else { bbox };
+    let pixels = |c: DemChoice| {
+        let per_deg = f64::from(dataset::dem_resolution(c).px_per_deg());
+        (bbox.width_deg() * per_deg + 2.0) * (bbox.height_deg() * per_deg + 2.0)
+    };
+    let asked = project.data.dem_resolution;
+    let used = [DemChoice::Meter1, DemChoice::ArcSecNinth, DemChoice::ArcSecThird, DemChoice::ArcSec1]
+        .into_iter()
+        .skip_while(|c| *c != asked)
+        // The coarsest is always allowed: it costs the least.
+        .filter(|c| *c == DemChoice::ArcSec1 || s.dem_resolutions.contains(c))
+        .find(|c| pixels(*c) <= s.max_mosaic_pixels as f64)
+        .ok_or("This covers too large an area. Lower the maximum distance or choose sites closer together")?;
+    let metres = |c: DemChoice| dataset::dem_resolution(c).approx_pixel_m().round();
+    let mut note = format!("Terrain with a resolution of about {} m was used", metres(used));
+    if used != asked {
+        note += &format!(" instead of {} m, because of the size of the area", metres(asked));
+    }
+    project.data.dem_resolution = used;
+    Ok(Terrain { bbox, project, note })
+}
+
+/// Queue a job that loads `terrain`, runs `work` on it and adds `notes` to the
+/// result's warnings.
+fn submit<R: Serialize + Send + 'static>(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+    terrain: Terrain,
+    mut notes: Vec<String>,
+    work: impl FnOnce(&Project, &Dataset, &Arc<Job>) -> anyhow::Result<R> + Send + 'static,
+) -> ApiResult<Response> {
+    let (session, set) = ensure_session(state, headers)?;
+    let job = jobs::submit(state, &session, Kind::Planner, |job| {
+        let (state, session) = (state.clone(), session.clone());
+        async move {
+            let Terrain { bbox, project, note } = terrain;
+            let reporter = job.clone();
+            let progress = move |p: Progress| reporter.set_progress(p);
+            let loaded = load_terrain(&state, &session, &project, bbox, false, progress).await;
+            let trim = state.clone();
+            let _ = tokio::task::spawn_blocking(move || trim.trim_cache()).await;
+            let held = loaded.map_err(|e| state.public_error(e))?;
+            let result = tokio::task::spawn_blocking(move || {
+                let result = work(&project, &held.value, &job)?;
+                Ok::<_, anyhow::Error>(serde_json::to_value(result)?)
+            });
+            let mut result = result
+                .await
+                .map_err(|e| {
+                    tracing::error!("planner crashed: {e}");
+                    "The calculation stopped unexpectedly".to_string()
+                })?
+                .map_err(|e| state.public_error(e))?;
+            notes.push(note);
+            if let Some(w) = result["warnings"].as_array_mut() {
+                w.extend(notes.into_iter().map(Value::from));
+            }
+            Ok(result)
+        }
+    });
+    accepted(job, set)
+}
+
+pub async fn plan_reach(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(Args { project, request: r }): ApiJson<Args<Reach>>,
+) -> ApiResult<Response> {
+    let s = state.store.get();
+    let checked = || -> Result<LatLon, String> {
+        check(&project, &s, &r.radio, r.max_distance_km)?;
+        validate::range("Default antenna height (m)", r.defaults.antenna_height_m, 0.0, 1_000.0)?;
+        validate::range("Default antenna gain (dBi)", r.defaults.antenna_gain_dbi, -50.0, 60.0)?;
+        validate::range("Default transmit power (dBm)", r.defaults.tx_power_dbm, -50.0, 80.0)?;
+        validate::range("Node age (days)", r.max_age_days.unwrap_or(1.0), 0.01, 3_650.0)?;
+        if let Some(n) = r.networks.iter().find(|n| !nodes::networks().any(|known| known == *n)) {
+            return Err(format!("Unknown network '{}'", n.chars().take(40).collect::<String>()));
+        }
+        let site = project.site(&r.site_id).ok_or("Choose a site")?;
+        validate::site_in_region(site, &s)?;
+        Ok(LatLon::new(site.lat, site.lon))
+    };
+    let site = checked().map_err(ApiError::bad)?;
+    if !nodes::enabled(&s) {
+        return Err(ApiError::bad("This server has no list of known nodes"));
+    }
+    let (known, networks, age) = (state.clone(), r.networks.clone(), r.max_age_days);
+    let found = short(&state, move || {
+        let mut all = Vec::new();
+        for n in nodes::networks().filter(|n| networks.is_empty() || networks.iter().any(|x| x == n)) {
+            all.extend(nodes::list(&known, n, nodes::since_days(age))?);
+        }
+        Ok(all)
+    });
+    let mut found: Vec<Node> = found.await?.map_err(|e: anyhow::Error| internal(e))?;
+    let at = |n: &Node| LatLon::new(n.lat, n.lon);
+    found.retain(|n| geodesy::geodesic_distance_m(site, at(n)) <= r.max_distance_km * 1000.0);
+
+    let points: Vec<LatLon> = found.iter().map(at).chain([site]).collect();
+    let terrain = terrain(project, &points, &s).map_err(ApiError::bad)?;
+    let mut notes = Vec::new();
+    if found.is_empty() {
+        notes.push("No known nodes are within the maximum distance".to_string());
+    }
+    let targets: Vec<TargetNode> = found.into_iter().map(|n| target(n, &CATALOG, r.defaults)).collect();
+    // Height is always assumed, so fewer than three means the catalog was used.
+    if targets.iter().any(|t| t.assumed.len() < 3) {
+        notes.push(FROM_CATALOG.to_string());
+    }
+    let request = ReachRequest {
+        site_id: r.site_id,
+        radio: r.radio,
+        max_distance_km: r.max_distance_km,
+        site_noise_rise_db: r.site_noise_rise_db,
+        targets,
+    };
+    let antennas = library(&state, &headers);
+    submit(&state, &headers, terrain, notes, move |project, ds, job| {
+        planner::reach(project, &request, ds, &antennas, |p| job.set_progress(p))
+    })
+}
+
+pub async fn plan_mesh(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(Args { project, request }): ApiJson<Args<MeshRequest>>,
+) -> ApiResult<Response> {
+    let s = state.store.get();
+    let checked = || -> Result<Vec<LatLon>, String> {
+        check(&project, &s, &request.radio, request.max_distance_km)?;
+        let sites = if request.site_ids.is_empty() {
+            project.sites.iter().collect()
+        } else {
+            let find = |id: &String| project.site(id).ok_or("Unknown site");
+            request.site_ids.iter().map(find).collect::<Result<Vec<_>, _>>()?
+        };
+        if sites.len() < 2 {
+            return Err("Choose at least two sites".into());
+        }
+        validate::count("sites to compare", sites.len(), planner::MAX_MESH_SITES)?;
+        for site in &sites {
+            validate::site_in_region(site, &s)?;
+        }
+        Ok(sites.iter().map(|x| LatLon::new(x.lat, x.lon)).collect())
+    };
+    let points = checked().map_err(ApiError::bad)?;
+    let terrain = terrain(project, &points, &s).map_err(ApiError::bad)?;
+    let antennas = library(&state, &headers);
+    submit(&state, &headers, terrain, Vec::new(), move |project, ds, job| {
+        planner::mesh(project, &request, ds, &antennas, |p| job.set_progress(p))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn catalog_figures_are_used_only_when_known_and_agreed() {
+        let text = json!({"nodes": [
+            {"hwModels": ["A"], "txPowerDbm": 22, "stockAntennaGainDbi": 2},
+            {"hwModels": ["B", "C"], "txPowerDbm": 21, "stockAntennaGainDbi": null},
+            {"hwModels": ["C"], "txPowerDbm": 30},
+            {"hwModels": null, "txPowerDbm": 5},
+            {"txPowerDbm": 5},
+        ]});
+        let catalog = read_catalog(&text.to_string());
+        assert_eq!(catalog["A"], Hardware { tx_power_dbm: Some(22.0), antenna_gain_dbi: Some(2.0) });
+        assert_eq!(catalog["C"], Hardware { tx_power_dbm: None, antenna_gain_dbi: None });
+        assert!(read_catalog("junk").is_empty());
+
+        let node = |hw: Option<&str>| Node {
+            id: "x".into(),
+            network: "meshtastic".into(),
+            name: "x".into(),
+            role: None,
+            lat: 41.6,
+            lon: -87.2,
+            altitude_m: None,
+            hw_model: hw.map(str::to_string),
+            last_heard: 0,
+            position_approximate: true,
+            sources: vec![],
+        };
+        let defaults = Defaults { antenna_height_m: 4.0, antenna_gain_dbi: 1.0, tx_power_dbm: 20.0 };
+        let t = |hw| target(node(hw), &catalog, defaults);
+        let a = t(Some("A"));
+        assert_eq!((a.tx_power_dbm, a.antenna_gain_dbi, a.antenna_height_m), (22.0, 2.0, 4.0));
+        assert_eq!(a.assumed, ["antennaHeightM"]);
+        let b = t(Some("B"));
+        assert_eq!((b.tx_power_dbm, b.antenna_gain_dbi), (21.0, 1.0));
+        assert_eq!(b.assumed, ["antennaHeightM", "antennaGainDbi"]);
+        for unknown in [t(None), t(Some("Z"))] {
+            assert_eq!(unknown.assumed, ["antennaHeightM", "antennaGainDbi", "txPowerDbm"]);
+            assert!(unknown.position_approximate);
+        }
+    }
+
+    #[test]
+    fn resolution_drops_until_the_area_fits() {
+        let p = validate::tests::sample();
+        let with = |choice| {
+            let mut p = p.clone();
+            p.data.dem_resolution = choice;
+            p
+        };
+        let s = Settings::default();
+        let near = [LatLon::new(41.6, -87.2), LatLon::new(41.62, -87.17)];
+        let far = [LatLon::new(40.4, -87.2), LatLon::new(41.7, -86.0)];
+        let t = terrain(with(DemChoice::ArcSecThird), &near, &s).unwrap();
+        assert_eq!(t.project.data.dem_resolution, DemChoice::ArcSecThird);
+        assert!(t.note.contains("10 m") && !t.note.contains("instead"), "{}", t.note);
+        let t = terrain(with(DemChoice::ArcSecThird), &far, &s).unwrap();
+        assert_eq!(t.project.data.dem_resolution, DemChoice::ArcSec1);
+        assert!(t.note.contains("31 m") && t.note.contains("instead of 10 m"), "{}", t.note);
+        // Never finer than asked, and never one the server does not offer.
+        assert_eq!(terrain(p.clone(), &near, &s).unwrap().project.data.dem_resolution, DemChoice::ArcSec1);
+        let only_coarse = Settings { dem_resolutions: vec![DemChoice::Meter1], ..Settings::default() };
+        assert_eq!(
+            terrain(with(DemChoice::Meter1), &far, &only_coarse).unwrap().project.data.dem_resolution,
+            DemChoice::ArcSec1
+        );
+        let edge = [LatLon::new(42.2, -87.2), LatLon::new(41.7, -87.0)];
+        assert_eq!(terrain(p.clone(), &edge, &s).unwrap().bbox.max_lat, s.region.outer().max_lat);
+        let state = [LatLon::new(37.8, -88.0), LatLon::new(41.7, -84.8)];
+        assert!(terrain(p, &state, &s).is_err());
+    }
+}

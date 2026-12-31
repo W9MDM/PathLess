@@ -68,6 +68,15 @@ carries an error.
 `positionApproximate` is true when a node hides its exact position, when the feed
 says it is an estimate, or when the admin rounds all positions.
 
+## Planning
+
+`plan_reach` checks one site against the known nodes near it, and `plan_mesh` checks
+a set of sites against each other. Each job loads its own terrain, no finer than the
+project's, and coarser when the area is large; the result's warnings say which was
+used. A node's transmit power and antenna gain come from the node catalog when its
+hardware is known there. Everything else about it comes from the request's
+`defaults`, and each node lists those fields under `assumed`.
+
 ## Fill the cache ahead of time
 
 ```sh
@@ -80,7 +89,7 @@ clear the cache in the admin page while it runs.
 ## API
 
 Each desktop command is `POST /api/<command>` with the same JSON arguments and
-result; failures are `{"error": "..."}`. `fetch_data` and `run_coverage` answer 202
-with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
+result; failures are `{"error": "..."}`. `fetch_data`, `run_coverage`, `plan_reach`
+and `plan_mesh` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
 admin login. Visitors are told apart by a cookie, and their terrain, coverage and
 imported antennas live in memory until they go idle or the server restarts.

@@ -26,7 +26,7 @@ pub fn band(what: &str, f_mhz: f64) -> Check {
     }
 }
 
-fn range(what: &str, v: f64, min: f64, max: f64) -> Check {
+pub(crate) fn range(what: &str, v: f64, min: f64, max: f64) -> Check {
     if (min..=max).contains(&v) {
         Ok(())
     } else {
@@ -34,7 +34,7 @@ fn range(what: &str, v: f64, min: f64, max: f64) -> Check {
     }
 }
 
-fn count(what: &str, n: usize, max: usize) -> Check {
+pub(crate) fn count(what: &str, n: usize, max: usize) -> Check {
     if n <= max {
         Ok(())
     } else {
@@ -125,6 +125,18 @@ pub fn project(p: &Project, s: &Settings) -> Check {
     Ok(())
 }
 
+fn outside(what: &str, s: &Settings) -> String {
+    let r = &s.region;
+    format!("{what} is outside {} and the {} km around it, which is all this server covers", r.name, r.buffer_km)
+}
+
+pub fn site_in_region(site: &Site, s: &Settings) -> Check {
+    if s.region.enabled && !s.region.outer().contains(LatLon::new(site.lat, site.lon)) {
+        return Err(outside(&format!("Site '{}'", site.name), s));
+    }
+    Ok(())
+}
+
 /// The box of terrain a project loads on this server.
 pub struct Area {
     pub bbox: BBox,
@@ -140,20 +152,13 @@ pub fn data_area(p: &Project, s: &Settings) -> Result<Area, String> {
     let mut area = Area { bbox: wanted, clipped: false };
     if s.region.enabled {
         let outer = s.region.outer();
-        let outside = |what: &str| {
-            let r = &s.region;
-            format!(
-                "{what} is outside {} and the {} km around it, which is all this server covers",
-                r.name, r.buffer_km
-            )
-        };
-        if let Some(site) = p.sites.iter().find(|site| !outer.contains(LatLon::new(site.lat, site.lon))) {
-            return Err(outside(&format!("Site '{}'", site.name)));
+        for site in &p.sites {
+            site_in_region(site, s)?;
         }
         if !dataset::area_polygon(p).iter().all(|c| outer.contains(*c)) {
-            return Err(outside("The study area"));
+            return Err(outside("The study area", s));
         }
-        area.bbox = wanted.intersection(&outer).ok_or_else(|| outside("The study area"))?;
+        area.bbox = wanted.intersection(&outer).ok_or_else(|| outside("The study area", s))?;
         // The 1 km padding alone is not worth telling anyone about.
         let slack = outer.expand_m(1_500.0);
         area.clipped = slack.intersection(&wanted) != Some(wanted);
