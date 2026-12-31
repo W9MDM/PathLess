@@ -81,5 +81,5 @@ if ! cmp -s "$HERE/nginx.conf" "$site"; then
 fi
 
 # Keep the newest few releases, and always the running one.
-ls -1dt "$HOME_DIR"/releases/*/ | tail -n +$((KEEP + 1)) | grep -v "/$SHA/" | xargs -r rm -rf
+ls -1dt "$HOME_DIR"/releases/*/ | tail -n +$((KEEP + 1)) | { grep -v "/$SHA/" || true; } | xargs -r rm -rf
 echo "live: $TAG $(curl -fsS http://127.0.0.1:8080/api/health)"
