@@ -93,6 +93,10 @@ async function load() {
   const [o, cache] = await Promise.all([call('admin/overview'), call('cache_info'), loadUsers()]);
   showDiscord(o.discord);
   showFeeds(o.nodeFeeds);
+  $('tower-settings').querySelector('[name=towersEnabled]').checked = o.settings.towersEnabled;
+  const t = o.towers, day = (d) => new Date(d).toLocaleString();
+  $('tower-state').textContent = `${t.stored.toLocaleString()} structures. ${t.checkedAt ? `Checked ${day(t.checkedAt)}` : 'Not downloaded yet'}${
+    t.published ? `, FCC file of ${day(t.published)}` : ''}.${t.error ? ` Last try failed: ${t.error}.` : ''} The file, about 40 MB, is read once a week.`;
   $('node-settings').querySelector('[name=nodeLayersEnabled]').checked = o.settings.nodeLayersEnabled;
   $('node-settings').querySelector('[name=nodeFeedUrl]').value = o.settings.nodeFeedUrl;
   for (const i of $('login-settings').querySelectorAll('input, select')) i.value = o.settings[i.name];
@@ -135,6 +139,7 @@ on('settings', 'submit', async () => {
     settings.region[i.name] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? Number(i.value) : i.value;
   }
   for (const i of $('login-settings').querySelectorAll('input, select')) settings[i.name] = i.value.trim();
+  settings.towersEnabled = $('tower-settings').querySelector('[name=towersEnabled]').checked;
   settings.nodeLayersEnabled = $('node-settings').querySelector('[name=nodeLayersEnabled]').checked;
   settings.nodeFeedUrl = $('node-settings').querySelector('[name=nodeFeedUrl]').value.trim();
   for (const i of $('fields').querySelectorAll('input')) settings[i.name] = Number(i.value);

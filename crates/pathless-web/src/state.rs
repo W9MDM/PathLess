@@ -14,6 +14,7 @@ use crate::jobs::Queue;
 use crate::nodes::Nodes;
 use crate::session::{MemoryBudget, Sessions};
 use crate::settings::Store;
+use crate::towers::Towers;
 
 pub struct AppState {
     pub store: Store,
@@ -30,6 +31,7 @@ pub struct AppState {
     pub admin: AdminAuth,
     pub discord: Discord,
     pub nodes: Nodes,
+    pub towers: Towers,
     pub ui_dir: PathBuf,
     pub started: Instant,
 }
@@ -39,7 +41,7 @@ impl AppState {
         Self::with_upstreams(store, cache_dir, ui_dir, Endpoints::default(), None)
     }
 
-    /// For tests, with stand-ins for Discord and the node feed on this machine.
+    /// For tests, with stand-ins for Discord, the node feed and the FCC on this machine.
     /// No setting or flag leads here.
     #[doc(hidden)]
     pub fn with_upstreams(
@@ -61,6 +63,7 @@ impl AppState {
             short_work: Semaphore::new(cores * 2),
             admin: AdminAuth::default(),
             discord: Discord::new(endpoints)?,
+            towers: Towers::new(test_feed.as_deref())?,
             nodes: Nodes::new(test_feed)?,
             ui_dir,
             started: Instant::now(),

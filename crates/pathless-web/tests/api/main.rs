@@ -4,6 +4,7 @@
 mod discord_login;
 mod node_layers;
 mod planning;
+mod towers;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
