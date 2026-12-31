@@ -69,7 +69,7 @@ export class ProfileChart {
       ctx.beginPath(); ctx.moveTo(L, Y(v)); ctx.lineTo(w - R, Y(v)); ctx.stroke();
       ctx.fillText(`${Math.round(v)} m`, 4, Y(v) + 4);
     }
-    const xs = niceStep(xmax / 1000, 8);
+    const xs = niceStep(xmax / 1000, Math.min(8, Math.max(2, Math.floor((w - L - R) / 70))));
     for (let d = 0; d <= xmax / 1000 + 1e-9; d += xs) {
       ctx.beginPath(); ctx.moveTo(X(d * 1000), Tm); ctx.lineTo(X(d * 1000), h - B); ctx.stroke();
       ctx.fillText(`${+d.toFixed(2)} km`, X(d * 1000) - 14, h - B + 16);

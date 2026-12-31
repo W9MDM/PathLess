@@ -18,6 +18,7 @@ import { NETWORKS, initNodeLayers, matchHardware, plainText } from './layers.js'
 import { initTowers } from './towers.js';
 import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
 import { createPlanner } from './planner.js';
+import { initPhone, isTouch, showView } from './phone.js';
 import { createLogin } from './login.js';
 import { createSavedPlans, planLink } from './saved.js';
 import { makeLink, readLink, hasSharedProject, LONG_LINK_CHARS } from './share.js';
@@ -243,7 +244,7 @@ const mapView = new MapView($('#map'), {
     if (state.mode === 'addLink') {
       if (!state.pendingLinkSite) {
         state.pendingLinkSite = id;
-        showHint(`Link from ${site(id).name}: now click the second site`);
+        showHint(`Link from ${site(id).name}: now ${isTouch() ? 'tap' : 'click'} the second site`);
       } else if (state.pendingLinkSite !== id) {
         const { limits } = webConfig() || {};
         if (limits?.maxLinks != null && state.project.links.length >= limits.maxLinks) {
@@ -322,9 +323,8 @@ function renderMap() {
 }
 
 function showHint(text) {
-  const el = $('#mode-hint');
-  el.textContent = text;
-  el.classList.toggle('hidden', !text);
+  $('#mode-hint-text').textContent = text;
+  $('#mode-hint').classList.toggle('hidden', !text);
 }
 
 function setMode(mode) {
@@ -333,10 +333,12 @@ function setMode(mode) {
   state.pendingLinkSite = null;
   mapView.setMode(mode);
   $$('#toolbar [data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+  for (const id of ['#hint-undo', '#hint-done']) $(id).classList.toggle('hidden', mode !== 'drawArea');
+  if (mode !== 'none') showView('map');
   showHint({
-    drawArea: 'Click to add points · double-click / Enter to finish · Backspace undo · Esc cancel',
-    addSite: 'Click the map to place a site · Esc to cancel',
-    addLink: state.project.sites.length < 2 ? 'Add at least two sites first' : 'Click the first site of the link',
+    drawArea: isTouch() ? 'Tap the map to add points' : 'Click to add points · double-click / Enter to finish · Backspace undo · Esc cancel',
+    addSite: isTouch() ? 'Tap the map to place a site' : 'Click the map to place a site · Esc to cancel',
+    addLink: state.project.sites.length < 2 ? 'Add at least two sites first' : isTouch() ? 'Tap the first site of the link' : 'Click the first site of the link',
   }[mode] || '');
 }
 
@@ -360,6 +362,7 @@ async function refreshGroundElevations() {
 // --------------------------------------------------------------- panels ----
 function switchTab(tab) {
   state.tab = tab;
+  showView('menu');
   $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   renderPanel();
 }
@@ -952,6 +955,7 @@ function loraReport(r) {
 }
 
 function openDrawer(r) {
+  showView('map');
   $('#drawer').classList.remove('hidden');
   $('#drawer-title').textContent = `Path profile — ${r.siteA.name} ↔ ${r.siteB.name} · ${fmt(r.distanceKm, 2)} km · ${fmt(r.frequencyMhz, 1)} MHz`;
   chart.setData(r);
@@ -1101,6 +1105,7 @@ function clearCoverage() {
 
 function showCoverage(r) {
   state.coverageResult = r;
+  showView('map');
   mapView.showCoverage(r.imageDataUrl, r.bounds, $('#ov-opacity').value / 100);
   $('#ov-coverage').checked = true;
   renderLegend();
@@ -1463,6 +1468,9 @@ function initChrome() {
   $('#ov-opacity').addEventListener('input', (e) => mapView.setCoverageOpacity(e.target.value / 100));
   $$('#toolbar [data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
   $$('#tabs button').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+  $('#hint-undo').addEventListener('click', () => mapView.undoDraftPoint());
+  $('#hint-done').addEventListener('click', () => { if (!mapView.finishDraft()) toast('An area needs at least three points.', 'error'); });
+  $('#hint-cancel').addEventListener('click', () => setMode('none'));
   $('#btn-fetch').addEventListener('click', fetchData);
   $('#btn-save').addEventListener('click', saveProject);
   $('#btn-open').addEventListener('click', openProject);
@@ -1572,6 +1580,7 @@ async function init() {
     toast('Running without the PathLess backend — UI preview only.', 'error');
   }
   if (webConfig()) switchTab(state.tab); else renderPanel();
+  initPhone();
   refreshGroundElevations();
   await mapView.ready;
   renderMap();

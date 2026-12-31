@@ -4,6 +4,7 @@
 
 import { esc, fmt } from './html.js';
 import { nodeListHtml } from './nodes.js';
+import { showView } from './phone.js';
 import { NETWORKS, AGE_CHOICES, plainText } from './layers.js';
 import { NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, CLEAR_MARGIN_DB, predictSignal } from './lora.js';
 
@@ -680,7 +681,7 @@ export function createPlanner(ctx) {
     panel.querySelector('#net-clear')?.addEventListener('click', () => { network = null; ctx.clearCoverage(); again(); });
     panel.querySelector('#spots-clear')?.addEventListener('click', () => { spots = null; ctx.clearCoverage(); again(); });
     for (const b of panel.querySelectorAll('[data-spot-show]')) {
-      b.addEventListener('click', () => { const s = spots.result.spots[+b.dataset.spotShow]; ctx.mapView.map.flyTo({ center: [s.lon, s.lat], zoom: 14 }); });
+      b.addEventListener('click', () => { const s = spots.result.spots[+b.dataset.spotShow]; showView('map'); ctx.mapView.map.flyTo({ center: [s.lon, s.lat], zoom: 14 }); });
     }
     for (const b of panel.querySelectorAll('[data-spot-add]')) {
       b.addEventListener('click', () => {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.14
+
+- Works on phones: the map and the menu each get the whole screen, with a switch
+  at the bottom. The layer boxes open from a Layers button.
+- Touch screens get Undo, Done and Cancel buttons while drawing an area. Before,
+  finishing one needed a double-click or a keyboard.
+- Fixed: finishing an area with fewer than three points left drawing stuck.
+
 ## 0.1.13
 
 For Indiana. Experimental, and on by default.

@@ -21,7 +21,7 @@
       <button id="btn-fetch" class="primary" title="Download terrain and clutter for the study area">⇩ Fetch data</button>
     </div>
     <div class="project-name"><input id="project-name" value="Untitled project" spellcheck="false"></div>
-    <div class="toolbar">
+    <div class="toolbar" id="file-buttons">
       <button id="btn-new" title="New project">New</button>
       <button id="btn-open" title="Open project">Open…</button>
       <button id="btn-save" title="Save project">Save…</button>
@@ -48,17 +48,27 @@
 
     <section id="mapwrap">
       <div id="map"></div>
-      <div id="mode-hint" class="hidden"></div>
-      <div id="map-controls">
-        <select id="basemap" title="Basemap"></select>
-        <label class="chk"><input type="checkbox" id="ov-hillshade"> Hillshade</label>
-        <label class="chk"><input type="checkbox" id="ov-nlcd"> Land cover</label>
-        <label class="chk"><input type="checkbox" id="ov-coverage" checked> Coverage</label>
-        <input type="range" id="ov-opacity" min="0" max="100" value="70" title="Coverage opacity">
+      <div id="mode-hint" class="hidden">
+        <span id="mode-hint-text"></span>
+        <span id="mode-hint-buttons">
+          <button id="hint-undo" class="hidden">Undo</button>
+          <button id="hint-done" class="hidden">Done</button>
+          <button id="hint-cancel">Cancel</button>
+        </span>
       </div>
-      <div id="layer-panel">
-        <div id="node-layers" class="hidden"></div>
-        <div id="tower-layer" class="hidden"></div>
+      <button id="btn-map-tools" aria-expanded="false" aria-controls="map-tools">Layers</button>
+      <div id="map-tools">
+        <div id="map-controls">
+          <select id="basemap" title="Basemap"></select>
+          <label class="chk"><input type="checkbox" id="ov-hillshade"> Hillshade</label>
+          <label class="chk"><input type="checkbox" id="ov-nlcd"> Land cover</label>
+          <label class="chk"><input type="checkbox" id="ov-coverage" checked> Coverage</label>
+          <input type="range" id="ov-opacity" min="0" max="100" value="70" title="Coverage opacity">
+        </div>
+        <div id="layer-panel">
+          <div id="node-layers" class="hidden"></div>
+          <div id="tower-layer" class="hidden"></div>
+        </div>
       </div>
       <div id="legend" class="hidden"></div>
       <div id="cursor-readout"></div>
@@ -76,6 +86,10 @@
       </div>
     </section>
   </main>
+  <nav id="view-switch" aria-label="Show">
+    <button data-view="map">Map</button>
+    <button data-view="menu">Menu</button>
+  </nav>
 
   <div id="busy" class="hidden">
     <div class="busy-card">

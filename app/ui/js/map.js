@@ -150,13 +150,16 @@ export class MapView {
     if (this.draft && this.draft.length) { this.draft.pop(); this._renderDraft(); }
   }
 
+  /** Close the polygon. False, and drawing goes on, with fewer than three points. */
   finishDraft() {
-    if (!this.draft) return;
+    if (!this.draft) return false;
     // A dblclick also fires two clicks; drop the duplicated trailing vertex.
     const pts = this.draft.filter((p, i, a) => i === 0 || Math.abs(p[0] - a[i - 1][0]) + Math.abs(p[1] - a[i - 1][1]) > 1e-9);
+    if (pts.length < 3) { this.draft = pts; this._renderDraft(); return false; }
     this.draft = null;
     this._renderDraft();
-    if (pts.length >= 3) this.h.onAreaChanged?.(pts, true);
+    this.h.onAreaChanged?.(pts, true);
+    return true;
   }
 
   _renderDraft(cursor) {
