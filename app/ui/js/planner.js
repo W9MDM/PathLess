@@ -24,6 +24,7 @@ const SKIP_REASONS = {
 const FIELD_NAMES = {
   antennaHeightM: 'antenna height', antennaGainDbi: 'antenna gain', txPowerDbm: 'TX power', rxSensitivityDbm: 'RX sensitivity', noiseRiseDb: 'local noise',
 };
+const DIRECTIONS = { hear: 'I hear a node', heard: 'A node hears me', both: 'Both ways' };
 const ENGINE_MAX_KM = 500;
 const MAX_MESH_SITES = 40;
 const ROWS_SHOWN = 200;
@@ -129,6 +130,11 @@ export function createPlanner(ctx) {
     marginDb: CLEAR_MARGIN_DB,
     builtUpOnly: false,
     mustConnect: true,
+    direction: 'hear',
+    myPowerDbm: 22,
+    compareSites: false, // show what the project's sites add
+    notAdded: new Set(), // sites left out of that
+    addMarginDb: 10,
   };
   const chosen = new Map(); // node id to the catalog device the visitor says it is
   const picker = { at: null, query: '' }; // open for 'typical', 'site:<id>' or 'node:<id>'
@@ -149,6 +155,8 @@ export function createPlanner(ctx) {
     newTxPowerDbm: [-20, 50, 22, 'dBm'],
     newLossDb: [0, 60, 0, 'dB'],
     marginDb: [0, 60, CLEAR_MARGIN_DB, 'dB'],
+    myPowerDbm: [-20, 50, 22, 'dBm'],
+    addMarginDb: [0, 60, 10, 'dB'],
   };
   let run = null; // the last result with everything it was based on
   let view = null; // table state for that result
@@ -198,6 +206,8 @@ export function createPlanner(ctx) {
     defaults: { antennaHeightM: form.antennaHeightM, antennaGainDbi: form.antennaGainDbi, txPowerDbm: form.txPowerDbm },
     devices: Object.fromEntries(chosen),
   });
+
+  const comparing = () => form.compareSites && ctx.project().sites.length > 0;
 
   const viewBox = () => {
     const b = ctx.mapView.map.getBounds();
@@ -265,10 +275,14 @@ export function createPlanner(ctx) {
   /** One map of the strongest signal from every known node in view. */
   async function startNetwork(p, networks) {
     if (!networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
+    const adding = comparing() ? ctx.project().sites.filter((s) => !form.notAdded.has(s.id)).map((s) => s.id) : [];
+    if (comparing() && !adding.length) { ctx.toast('Choose at least one of your sites.', 'error'); return; }
     if (await ctx.needsLogin('The planner')) return;
     const used = structuredClone({ ...form, preset: p, networks });
     const project = projectForArea();
     const request = { ...knownNodes(networks), bbox: viewBox(), includeSites: form.includeSites };
+    if (form.direction !== 'hear') request.person = { direction: form.direction, txPowerDbm: form.myPowerDbm };
+    if (comparing()) request.compare = { siteIds: adding, marginDb: form.addMarginDb, radio: { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz } };
     ctx.busy('Mapping all nodes in view');
     try {
       const result = await ctx.call('network_coverage', { project, request });
@@ -424,7 +438,9 @@ export function createPlanner(ctx) {
           <p class="note">Cells get larger on their own when the area or the number of nodes is large.</p>`}
           <h4>${find ? 'Radio of the people to cover' : 'Your radio'}</h4>
           ${row('Height above ground', num('rxHeightM', '0.5'), 'm')}
-          ${row('Antenna gain', num('rxGainDbi', '0.5'), 'dBi')}` : `
+          ${row('Antenna gain', num('rxGainDbi', '0.5'), 'dBi')}
+          ${find ? '' : row('Show where', `<select data-bind="direction">${opts(Object.entries(DIRECTIONS), form.direction)}</select>`)}
+          ${find || form.direction === 'hear' ? '' : row('Your TX power', num('myPowerDbm', '0.5'), 'dBm')}` : `
         ${row('Range to check', num('maxDistanceKm', 'any', `min="1" max="${esc(maxKm)}"`), 'km')}
         <p class="note">Up to ${esc(maxKm)} km on this site.</p>
         ${row(reach ? 'Extra noise at this site' : 'Extra noise at every site', num('siteNoiseRiseDb', '1', 'min="0" max="60"'), 'dB')}`}
@@ -432,7 +448,11 @@ export function createPlanner(ctx) {
           <h4>Known nodes</h4>
           ${Object.entries(NETWORKS).map(([id, n]) => `<label class="chk"><input type="checkbox" data-bind="networks.${id}"> ${n.label}</label>`).join('')}
           ${others.length ? `<p class="note unverified">${others.join(' and ')} nodes cannot decode a ${esc(p.ecosystem)} signal. For them the result only shows radio range.</p>` : ''}
-          ${all && sites.length ? '<label class="chk"><input type="checkbox" data-bind="includeSites"> My own sites too</label>' : ''}
+          ${all && sites.length ? `${!find && comparing() ? '' : '<label class="chk"><input type="checkbox" data-bind="includeSites"> My own sites too</label>'}
+          ${find ? '' : '<label class="chk"><input type="checkbox" data-bind="compareSites"> Show what my sites add</label>'}` : ''}
+          ${all && !find && comparing() ? `<div class="plan-device">${sites.map((s) => `<label class="chk"><input type="checkbox" data-add="${esc(s.id)}" ${form.notAdded.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>`).join('')}
+          ${row('Safety margin', num('addMarginDb', '1', 'min="0" max="60"'), 'dB')}
+          <p class="note">A place counts as covered when the signal is this much stronger than the weakest one the radio can decode. Sites you untick are left out completely.</p></div>` : ''}
           ${row('Heard within', `<select data-bind="maxAgeDays">${AGE_CHOICES.map(([d, l]) => `<option value="${d}">${l}</option>`).join('')}</select>`)}
           <h4>Assumed for those nodes</h4>
           <p class="note">Meshtastic nodes report their hardware, and its power is used when it is known. MeshCore nodes do not. Pick what most people run, or type the values.</p>
@@ -455,18 +475,31 @@ export function createPlanner(ctx) {
     const counts = Object.keys(NETWORKS).filter((id) => n.nodes[id]).map((id) => `${n.nodes[id]} ${NETWORKS[id].label}`);
     if (n.sites) counts.push(`${n.sites} of your sites`);
     const s = predictSignal(-100, used.preset);
+    const c = r.compare;
+    const power = `${esc(used.myPowerDbm)} dBm`;
+    const direction = {
+      hear: 'This shows where you would hear a node. Being heard also depends on your own power.',
+      heard: `This shows where a node would hear you, sending with ${power}. It does not say whether you hear the node.`,
+      both: `This shows where you and one and the same node hear each other, with you sending at ${power}. The level is that of the weaker direction.`,
+    }[used.direction];
     return `
-      <h3>Combined coverage</h3>
-      <div class="stats">
+      <h3>${c ? 'What your sites add' : 'Combined coverage'}</h3>
+      ${c ? `<div class="stats">
+        <div class="stat"><div class="k">Covered before</div><div class="v" data-stat="before">${fmt(c.beforePct, 1)}%</div></div>
+        <div class="stat"><div class="k">Covered after</div><div class="v" data-stat="after">${fmt(c.afterPct, 1)}%</div></div>
+        <div class="stat"><div class="k">Added</div><div class="v" data-stat="added">${fmt(c.afterKm2 - c.beforeKm2, 1)} km²</div></div>
+        <div class="stat"><div class="k">Grid cell</div><div class="v">${fmt(n.resolutionM, 0)} m</div></div>
+      </div>
+      <p class="note">${fmt(c.beforeKm2, 0)} km² before and ${fmt(c.afterKm2, 0)} km² after, out of ${fmt(c.countedKm2, 0)} km² of land in view. Covered means ${fmt(c.minLevelDbm, 0)} dBm or more, which leaves ${esc(used.addMarginDb)} dB to spare.</p>` : `<div class="stats">
         <div class="stat"><div class="k">Nodes used</div><div class="v" data-stat="used">${esc(n.used)}</div></div>
         <div class="stat"><div class="k">View at or above lowest level</div><div class="v" data-stat="covered">${fmt(r.coveredPct, 0)}%</div></div>
         <div class="stat"><div class="k">Grid cell</div><div class="v">${fmt(n.resolutionM, 0)} m</div></div>
-      </div>
+      </div>`}
       <ul class="sources">
         <li>${esc(counts.join(', '))}, heard within ${esc(used.maxAgeDays)} ${used.maxAgeDays === '1' ? 'day' : 'days'}, each followed for ${esc(used.radiusKm)} km.</li>
         ${n.skipped ? `<li>${esc(n.skipped)} left out, because there is no terrain data at their position.</li>` : ''}
         ${s ? `<li>With ${esc(used.preset.name)}, about ${fmt(s.noiseFloorDbm + s.minSnrDb, 0)} dBm is the weakest signal a radio can decode in a quiet place.</li>` : ''}
-        <li>This shows where you would hear a node. Being heard also depends on your own power.</li>
+        <li>${direction}</li>
         <li>Height is assumed to be ${esc(used.antennaHeightM)} m for every node. A node on a tower covers far more than shown, and one indoors far less. Cable loss at those nodes is not known and not counted.</li>
         ${used.networks.length > 1 ? '<li>MeshCore and Meshtastic do not talk to each other. Map one network at a time to see its own gaps.</li>' : ''}
       </ul>
@@ -639,6 +672,7 @@ export function createPlanner(ctx) {
     });
     for (const b of panel.querySelectorAll('[data-plan]')) b.addEventListener('click', () => { form.mode = b.dataset.plan; again(); });
     for (const c of panel.querySelectorAll('[data-mesh]')) c.addEventListener('change', () => { if (c.checked) form.leftOut.delete(c.dataset.mesh); else form.leftOut.add(c.dataset.mesh); });
+    for (const c of panel.querySelectorAll('[data-add]')) c.addEventListener('change', () => { if (c.checked) form.notAdded.delete(c.dataset.add); else form.notAdded.add(c.dataset.add); });
     const formBox = panel.querySelector('#plan-form');
     formBox.addEventListener('click', (e) => { if (pickerClick(e)) { again(); panel.querySelector('#plan-form .node-search')?.focus(); } });
     formBox.addEventListener('input', filterList);

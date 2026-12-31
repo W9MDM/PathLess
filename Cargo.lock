@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "pathless"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "directories",
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-data"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "directories",
  "flate2",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-engine"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-itm"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -2633,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-rf"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "serde",
  "serde_json",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-web"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "anyhow",
  "argon2",

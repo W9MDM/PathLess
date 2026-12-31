@@ -86,6 +86,14 @@ receiver, frequency, radius, resolution and legend from the project's coverage
 settings, whose output must be `rxDbm`. Large jobs get a coarser grid; the result's
 `network` object says how many nodes were used and the cell size.
 
+Its optional `person` object (`direction`, `txPowerDbm`) chooses who has to hear whom:
+`hear` (the default) shows the level at the person's radio, `heard` the level a node
+gets from the person, and `both` the weaker of the two for the best single node. The
+optional `compare` object (`siteIds`, empty for all, `radio`, `marginDb`) shows what the
+project's sites add to the known nodes. A place counts as covered from `marginDb` above
+the weakest signal the radio decodes. The result's `compare` object has the shares of
+land and km2 before and after, and the image marks covered, added and uncovered land.
+
 `find_spots` takes the same area and nodes, plus `radio`, `newNode` (height, gain
 with cable loss taken off, power), `count` (1 to 5), `marginDb`, `mustConnect` and
 `builtUpOnly`. It returns the places in order, what each adds, their links, and an

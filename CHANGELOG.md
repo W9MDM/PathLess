@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.10
+
+For the web version. The desktop app is unchanged.
+
+- Combined coverage can show where a node hears you, or where you and the same
+  node hear each other, using your own transmit power.
+- "Show what my sites add" compares coverage before and after your planned
+  sites, in percent and km2, and marks the newly covered land on the map.
+
 ## 0.1.9
 
 For the web version. The desktop app is unchanged.

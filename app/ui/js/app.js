@@ -1088,6 +1088,9 @@ async function runCoverage() {
   }
 }
 
+const compareLegend = (c) => [[c.addedColor, 'Added by your sites'], [c.coveredColor, 'Covered already'], [c.uncoveredColor, 'Not covered']]
+  .map(([color, label]) => `<div class="lg-row"><span class="sw" style="background:${esc(color)}"></span>${label}</div>`).join('');
+
 function renderLegend() {
   const el = $('#legend');
   const r = state.coverageResult;
@@ -1100,7 +1103,7 @@ function renderLegend() {
   }
   const higherIsBetter = r.output !== 'pathLossDb';
   el.innerHTML = `<b>${r.network ? `${esc(r.network.used)} nodes combined` : esc(site(r.siteId)?.name || '')}</b> · ${fmt(r.frequencyMhz, 1)} MHz<br>` +
-    r.legend.map((e) => `<div class="lg-row"><span class="sw" style="background:${esc(e.color)}"></span>${higherIsBetter ? '≥' : '≤'} ${esc(e.value)} ${esc(r.unit)}</div>`).join('');
+    (r.compare ? compareLegend(r.compare) : r.legend.map((e) => `<div class="lg-row"><span class="sw" style="background:${esc(e.color)}"></span>${higherIsBetter ? '≥' : '≤'} ${esc(e.value)} ${esc(r.unit)}</div>`).join(''));
 }
 
 // ------------------------------------------------------------- antennas ----
