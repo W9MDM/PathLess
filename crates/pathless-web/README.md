@@ -95,6 +95,21 @@ pathless-web prefetch --data-dir /var/lib/pathless --resolution arcSecThird --dr
 Leave out `--dry-run` to download. Run it again to continue after a stop. Do not
 clear the cache in the admin page while it runs.
 
+## Check predictions against real links
+
+```sh
+curl -s https://hopwatch.example/api/v1/map > /tmp/map.json
+pathless-web check-accuracy --links /tmp/map.json --data-dir /tmp/accuracy --dry-run
+```
+
+Leave out `--dry-run` to run it. It predicts each `direct` link with the planner's
+code and prints the error by distance, land cover and position quality, how well links
+are told from pairs that needed a relay, and the noise at gateways. It first checks
+that levels fall with distance; if they do not, the readings are not really direct
+and say nothing about the model. `--height`, `--gain`, `--power` and `--situations`
+change what is assumed, `--area` the place. Only totals are printed. The saved file
+holds real positions, so keep it out of the repository.
+
 ## API
 
 Each desktop command is `POST /api/<command>` with the same JSON arguments and
