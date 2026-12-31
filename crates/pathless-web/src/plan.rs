@@ -133,6 +133,11 @@ fn read_catalog(text: &str) -> Catalog {
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| read_catalog(NODE_CATALOG));
 
+/// Published transmit power and antenna gain of the hardware a node reports.
+pub(crate) fn published(hw_model: &str) -> (Option<f64>, Option<f64>) {
+    CATALOG.by_model.get(hw_model).map_or((None, None), |d| (d.hardware.tx_power_dbm, d.hardware.antenna_gain_dbi))
+}
+
 /// The node as the planner needs it, and what the visitor is told about its
 /// hardware. `chosen` is the catalog id the visitor picked for it.
 fn target(node: Node, catalog: &Catalog, chosen: Option<&String>, defaults: Defaults) -> (TargetNode, Value) {

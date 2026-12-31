@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pathless_engine::project::DemChoice;
 use pathless_engine::DataManager;
 use pathless_web::settings::Store;
-use pathless_web::{admin, nodes, prefetch, router, towers, AppState};
+use pathless_web::{accuracy, admin, nodes, prefetch, router, towers, AppState};
 
 /// PathLess web server for the 902 to 928 MHz ISM band.
 #[derive(Parser)]
@@ -43,6 +43,35 @@ enum Command {
         #[arg(long, value_enum)]
         resolution: Resolution,
         /// Only print how many tiles are needed and how big they are.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Compare predictions with measured links from a saved HopWatch /api/v1/map answer. Prints totals only.
+    CheckAccuracy {
+        /// The saved answer. Keep it out of the repository: it holds real positions.
+        #[arg(long)]
+        links: PathBuf,
+        /// Folder with a terrain cache; missing tiles are downloaded.
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// West, south, east, north. The default is Northwest Indiana.
+        #[arg(long, value_delimiter = ',', allow_negative_numbers = true, default_values_t = [-87.7, 41.0, -86.4, 41.9])]
+        area: Vec<f64>,
+        #[arg(long, value_enum, default_value = "arcSec1")]
+        resolution: Resolution,
+        /// Antenna height assumed for every node, m.
+        #[arg(long, default_value_t = 5.0)]
+        height: f64,
+        /// Antenna gain where the hardware is unknown, dBi.
+        #[arg(long, default_value_t = 2.0)]
+        gain: f64,
+        /// Transmit power where the hardware is unknown, dBm.
+        #[arg(long, default_value_t = 22.0)]
+        power: f64,
+        /// Share of situations the prediction should hold for, percent.
+        #[arg(long, default_value_t = 90.0)]
+        situations: f64,
+        /// Only print how much terrain is needed.
         #[arg(long)]
         dry_run: bool,
     },
@@ -149,6 +178,18 @@ fn main() -> anyhow::Result<()> {
         Command::SetAdminPassword { data_dir } => set_admin_password(&data_dir),
         Command::Prefetch { data_dir, resolution, dry_run } => {
             tokio::runtime::Runtime::new()?.block_on(prefetch_region(&data_dir, resolution.into(), dry_run))
+        }
+        Command::CheckAccuracy { links, data_dir, area, resolution, height, gain, power, situations, dry_run } => {
+            let options = accuracy::Options {
+                area: area.try_into().map_err(|_| anyhow::anyhow!("Area: give west, south, east and north"))?,
+                resolution: resolution.into(),
+                antenna_height_m: height,
+                antenna_gain_dbi: gain,
+                tx_power_dbm: power,
+                situation_pct: situations,
+            };
+            let cache = cache_dir(&data_dir);
+            tokio::runtime::Runtime::new()?.block_on(accuracy::run(&links, &cache, options, dry_run))
         }
         Command::Serve { listen, data_dir, ui_dir } => {
             // One core stays free so pages load while coverage is computed.
