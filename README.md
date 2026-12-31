@@ -26,7 +26,8 @@ licensed microwave backhaul.
   mosaic. USGS 3DEP elevation from 1 arc-second (~30 m) down to 1 m lidar, and
   NLCD land cover for clutter, fetched straight from the USGS / MRLC web
   services and cached under `~/.cache/pathless`. In Indiana, also the measured
-  height of trees and buildings from the state's 2025 surface model.
+  height of trees and buildings from the state's 2025 surface model
+  (experimental, can be switched off per project).
 - **Point-to-point links**: earth-curvature path profile with clutter, first
   Fresnel zone and clearance; Longley-Rice (ITM) loss; free space + ITU-R
   P.526 delta-Bullington diffraction; P.676 gaseous absorption; two-way link
@@ -179,7 +180,7 @@ default only sites in and around Indiana, which an admin page can change. See
 - [Indiana Geographic Information Office](https://www.indianamap.org): the 2025
   leaf-on surface model (CC0) and the 2025 building outlines (CC0, with Marion
   County / City of Indianapolis). Building outlines of 2016 to 2020 by the Polis
-  Center at IUPUI, provided as is.
+  Center at IUPUI, provided as is and for reference only.
 - Basemaps: USGS The National Map and © OpenStreetMap contributors.
 - Logo and icon: `docs/brand/` (the wordmark uses
   [Space Grotesk](https://github.com/floriankarsten/space-grotesk), SIL OFL 1.1,

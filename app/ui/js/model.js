@@ -43,7 +43,7 @@ export function newProject() {
     version: 1,
     name: 'Untitled project',
     area: [],
-    data: { demResolution: 'arcSecThird', useClutter: true, useSurface: false },
+    data: { demResolution: 'arcSecThird', useClutter: true, useSurface: true },
     env: {
       climate: 'continentalTemperate',
       n0: 301,

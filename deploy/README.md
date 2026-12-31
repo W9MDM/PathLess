@@ -25,8 +25,10 @@ Give the VM a second, empty disk and name it the first time:
 `sudo CACHE_DISK=/dev/disk/by-id/... bash /tmp/pathless-deploy/install.sh`. The
 script refuses a disk that already holds something.
 
-Then, on the VM, set the admin password and download the region's terrain (about
-9.4 GB for the default region at 1/3 arc-second):
+Then, on the VM, set the admin password and download the region's terrain and
+measured heights (about 17 GB of downloads for the default region at 1/3
+arc-second, at most 16 GB on disk). Run it again after an update that adds data;
+it only fetches what is missing:
 
 ```sh
 sudo pathless-admin-password

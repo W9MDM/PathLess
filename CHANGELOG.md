@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.13
+
+For Indiana. Experimental, and on by default.
+
+- Coverage and links use the heights of trees and buildings the state measured
+  from the air in 2025, instead of typical heights per land cover class. Results
+  show less reach in towns and woods and take a little longer. Plans made before
+  this version use them too the next time their data is fetched.
+- "Measured trees and buildings" on the Project tab switches this off for a
+  plan. The web version's admin page can switch it off for everyone.
+- The web version's `prefetch` command also downloads these heights.
+
+Not checked against real signals. In a test with 70 nodes around Portage and 5 m
+antennas, the covered area went from 81% to 55%.
+
 ## 0.1.12
 
 For the web version. The desktop app is unchanged.
