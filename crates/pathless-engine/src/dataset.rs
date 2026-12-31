@@ -107,12 +107,23 @@ pub fn plan_area(dm: &DataManager, project: &Project, bbox: BBox) -> DataPlan {
     }
 }
 
+/// What stands on the ground, measured, on the same grid as the terrain.
+pub struct Surface {
+    /// Height of trees and structures above the ground, m. NaN where unknown;
+    /// use the land cover class there.
+    pub height_m: Raster<f32>,
+    /// Share of each cell covered by buildings, 0 to 100. `None` when no
+    /// footprints are loaded.
+    pub building_pct: Option<Raster<u8>>,
+}
+
 /// Loaded terrain (and optionally land cover) for the project's data area.
 pub struct Dataset {
     pub bbox: BBox,
     pub resolution: DemResolution,
     pub dem: Raster<f32>,
     pub landcover: Option<Raster<u8>>,
+    pub surface: Option<Surface>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,7 +176,7 @@ pub async fn fetch_area(
     } else {
         None
     };
-    Ok(Dataset { bbox, resolution: res, dem, landcover })
+    Ok(Dataset { bbox, resolution: res, dem, landcover, surface: None })
 }
 
 impl Dataset {

@@ -27,7 +27,7 @@ fn dataset(class: impl Fn(f64) -> u8) -> Dataset {
         dem.data[i] = 200.0 + 4.0 * ((x as f32 * 0.05).sin() + (y as f32 * 0.03).cos());
         lc.data[i] = class(WEST + (x as f64 + 0.5) * PX);
     }
-    Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover: Some(lc) }
+    Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover: Some(lc), surface: None }
 }
 
 fn project(b: LatLon, heights: (f64, f64), f_mhz: f64, model: ClutterModel) -> Project {
