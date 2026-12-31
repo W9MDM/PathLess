@@ -73,6 +73,17 @@ pub enum ModelChoice {
     Microwave,
 }
 
+/// How land cover enters the path loss when ITM is used at 3 GHz or below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClutterModel {
+    /// ITM over bare earth, P.2108 end losses and P.833 woodland loss.
+    #[default]
+    Itu,
+    /// Clutter is solid ground at its full height (PathLess 0.1.4 and earlier).
+    Solid,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Pol {
@@ -100,6 +111,8 @@ pub struct Environment {
     pub clutter_heights: BTreeMap<String, f64>,
     #[serde(default)]
     pub terminal_clutter_loss: bool,
+    #[serde(default)]
+    pub clutter_model: ClutterModel,
 }
 
 impl Environment {
@@ -238,5 +251,11 @@ mod tests {
         assert_eq!(p.env.clutter_height(41), 15.0);
         assert_eq!(p.env.clutter_table()[41], 15.0);
         assert_eq!(p.data.dem_resolution, DemChoice::ArcSecThird);
+        // Files saved before the setting existed.
+        assert_eq!(p.env.clutter_model, ClutterModel::Itu);
+        let solid = json.replace("\"model\": \"auto\"", "\"model\": \"auto\", \"clutterModel\": \"solid\"");
+        let p: Project = serde_json::from_str(&solid).unwrap();
+        assert_eq!(p.env.clutter_model, ClutterModel::Solid);
+        assert_eq!(serde_json::to_value(&p).unwrap()["env"]["clutterModel"], "solid");
     }
 }

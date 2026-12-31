@@ -32,8 +32,8 @@ licensed microwave backhaul.
   budget and field strength; ITU-R P.530 multipath and rain (P.838 / P.837)
   availability for microwave.
 - **Area coverage**: per-cell terrain profiles from a site, ITM or microwave
-  model, 3-D antenna pattern gain (azimuth and mechanical tilt), NLCD clutter
-  heights along the path and ITU-R P.2108 terminal clutter loss. Shown as
+  model, 3-D antenna pattern gain (azimuth and mechanical tilt), NLCD land
+  cover with ITU-R P.2108 end losses and P.833 woodland loss. Shown as
   received level, field strength or path loss with an editable legend.
 - **Antennas**: 97 built-in generic omnis, sectors, panels, yagis and dishes
   from VHF to 86 GHz (patterns from ITU-R F.1336 / F.699 / F.1245), plus
@@ -133,10 +133,26 @@ default only sites in and around Indiana, which an admin page can change. See
   obstructed paths. In **Auto** mode, links at 3 GHz and above use the
   microwave method and everything else (including all coverage) uses ITM;
   the link results show which model was used.
-- Land cover counts as solid ground at its full height along the path, although
-  trees and houses let some 900 MHz signal through. With low antennas in or near
-  trees and towns, real links are often much better than predicted. Turn off
-  **Use NLCD clutter** to see the bare-terrain result as the other extreme.
+- With ITM at 3 GHz and below, land cover adds loss in two places. An antenna
+  standing below the houses or trees around it gets the ITU-R P.2108-2 end loss,
+  and the main path is then calculated from the clutter height, as that
+  recommendation asks. Woodland along the path costs its depth times the ITU-R
+  P.833-10 attenuation, but never more than going over the canopy. Buildings
+  between the two ends add nothing, so long paths across towns can read a few dB
+  too good.
+- PathLess 0.1.4 and earlier treated all land cover as solid ground at full
+  height, which made low antennas look far worse than they are. Projects saved
+  by those versions now use the new method and show less loss. Set
+  `"clutterModel": "solid"` under `env` in the project file to get the old
+  numbers back in the desktop app; the browser version does not offer it yet.
+  The microwave method still uses solid clutter, and so do the
+  clearance figures and the profile chart.
+- Checked at 907 MHz near Portage, Indiana, against the Okumura-Hata suburban
+  curves (30 and 50 m base, 1.5 to 10 m mobile, 1 to 10 km, 1,796 paths, median
+  settings): median error -4 dB, 10 dB rms. The old method gave +16 dB and
+  20 dB rms. This compares two models and is not a field test of PathLess.
+- The default 90% situation setting adds about 13 to 16 dB of safety margin over the
+  median. Set it to 50% to predict what a typical link will measure.
 - Microwave multipath uses ITU-R P.530-17 with a user-entered refractivity
   gradient (dN1). Rain uses the P.837-1 rain zones or a custom R0.01.
 - NLCD 2021 is used for the contiguous US, 2016 for Alaska, and 2001 for

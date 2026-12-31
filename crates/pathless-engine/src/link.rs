@@ -17,8 +17,8 @@ use crate::dataset::Dataset;
 use crate::project::{Link, Pol, Project, Site};
 use crate::propagation::{choose_method, elevation_angle_deg, Method, PathModel};
 
-/// Clutter within this distance of a terminal is left out of the profile; the
-/// terminal's own surroundings are handled by the P.2108 terminal loss.
+/// Clutter within this distance of a terminal is left out of the solid profile;
+/// the terminal's own surroundings are handled by the P.2108 terminal loss.
 pub const TERMINAL_CLEAR_M: f64 = 100.0;
 /// Shorter paths are rejected.
 pub const MIN_PATH_M: f64 = 10.0;
@@ -51,7 +51,10 @@ pub struct LossReport {
     pub itm_mode: Option<String>,
     pub diffraction_db: Option<f64>,
     pub gas_db: f64,
+    /// Losses at both ends plus `woodland_db`.
     pub clutter_db: f64,
+    /// Woodland along the path (P.833), dB.
+    pub woodland_db: f64,
     pub total_db: f64,
 }
 
@@ -154,7 +157,7 @@ pub fn terminal_loss(project: &Project, class: u8, h_agl: f64, f_mhz: f64) -> f6
     if !project.env.terminal_clutter_loss || !clutter::is_obstructing_class(class) {
         return 0.0;
     }
-    clutter::terminal_clutter_loss_db(f_mhz, h_agl, project.env.clutter_height(class), 27.0)
+    clutter::terminal_clutter_loss_db(f_mhz, h_agl, project.env.clutter_height(class), clutter::STREET_WIDTH_M)
 }
 
 fn rx_gain_and_warn(
@@ -250,8 +253,18 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
     let fspl = model.fspl_db(d_m);
     let gas = model.gas_db_per_km * d_m / 1000.0;
     let diffraction = model.diffraction_db(&distances, &heights, amsl_a, amsl_b);
+    let class_a = ds.landcover_at(pa);
+    let class_b = ds.landcover_at(pb);
+    let (itm_heights, itm_model, tc_a, tc_b, woodland) = if clutter::uses_itu(&project.env, method, f) {
+        let h = (sa.antenna_height_m, sb.antenna_height_m);
+        let c = clutter::itu_clutter_loss(&project.env, &model, &terrain, &classes, step, h, &mut Default::default());
+        (&terrain, model.with_heights(c.height_a_m, c.height_b_m), c.end_a_db, c.end_b_db, c.woodland_db)
+    } else {
+        let end = |class, s: &Site| terminal_loss(project, class, s.antenna_height_m, f);
+        (&heights, model.clone(), end(class_a, sa), end(class_b, sb), 0.0)
+    };
     let itm = if (crate::propagation::ITM_MIN_MHZ..=crate::propagation::ITM_MAX_MHZ).contains(&f) {
-        match model.itm_loss(&heights, step) {
+        match itm_model.itm_loss(itm_heights, step) {
             Ok(o) => {
                 if o.warnings != 0 && method == Method::Itm {
                     for w in pathless_itm::warnings::describe(o.warnings) {
@@ -273,12 +286,7 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
         _ => (Method::Microwave.label(), fspl + diffraction.unwrap_or(0.0) + gas),
     };
 
-    // Terminal clutter.
-    let class_a = ds.landcover_at(pa);
-    let class_b = ds.landcover_at(pb);
-    let tc_a = terminal_loss(project, class_a, sa.antenna_height_m, f);
-    let tc_b = terminal_loss(project, class_b, sb.antenna_height_m, f);
-    let total = base_loss + tc_a + tc_b;
+    let total = base_loss + tc_a + tc_b + woodland;
 
     // Antenna gains along the path.
     let az_ab = geo.azimuth1_deg;
@@ -397,7 +405,8 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
             itm_mode: itm.as_ref().map(|o| format!("{:?}", o.intermediate.mode)),
             diffraction_db: diffraction,
             gas_db: gas,
-            clutter_db: tc_a + tc_b,
+            clutter_db: tc_a + tc_b + woodland,
+            woodland_db: woodland,
             total_db: total,
         },
         budget_ab,

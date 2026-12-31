@@ -128,6 +128,14 @@ impl PathModel {
         }
     }
 
+    /// The same model with other antenna heights above ground.
+    pub fn with_heights(&self, h_tx_agl: f64, h_rx_agl: f64) -> Self {
+        let mut m = self.clone();
+        m.itm.h_tx_m = itm_height(h_tx_agl);
+        m.itm.h_rx_m = itm_height(h_rx_agl);
+        m
+    }
+
     pub fn fspl_db(&self, d_m: f64) -> f64 {
         pathless_rf::basic::fspl_db((d_m / 1000.0).max(1e-3), self.f_mhz)
     }

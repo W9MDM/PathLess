@@ -1,5 +1,7 @@
-//! Terminal clutter loss — ITU-R P.2108-1 §3.1 "height gain terminal
-//! correction model" (urban / suburban / forest form, eq. 2a).
+//! Land cover losses. Ends of the path: ITU-R P.2108-2 §3.1 "height gain
+//! terminal correction model" (urban / suburban / forest form, eq. 2a), added to
+//! a path calculated from the clutter height. Woodland along the path: ITU-R
+//! P.833-10 §3.1, attenuation by depth, limited by diffraction over the canopy.
 //!
 //! Only the diffraction form (2a) is applied. The open/rural/water form (2b)
 //! is a height-gain correction relative to a 10 m reference, which ITM already
@@ -7,6 +9,12 @@
 //! count.
 
 use pathless_rf::diffraction::knife_edge_loss_db;
+
+use crate::project::{ClutterModel, Environment};
+use crate::propagation::{Method, PathModel};
+
+/// Default street width of P.2108, m.
+pub const STREET_WIDTH_M: f64 = 27.0;
 
 /// NLCD classes that obstruct a terminal sitting inside them:
 /// developed low/medium/high, deciduous/evergreen/mixed forest, woody wetland.
@@ -31,9 +39,114 @@ pub fn terminal_clutter_loss_db(f_mhz: f64, h_m: f64, clutter_m: f64, street_wid
     (knife_edge_loss_db(nu) - 6.03).max(0.0)
 }
 
+/// Woodland specific attenuation, P.833-10 Table 1: (MHz, dB/m).
+const WOODLAND_GAMMA: [(f64, f64); 5] = [(105.9, 0.04), (466.475, 0.12), (949.0, 0.17), (1852.2, 0.30), (2117.5, 0.34)];
+/// Upper frequency of the P.2108 height gain terminal correction.
+const ITU_MAX_MHZ: f64 = 3_000.0;
+
+pub fn is_woodland_class(class: u8) -> bool {
+    matches!(class, 41 | 42 | 43 | 90)
+}
+
+/// Specific attenuation of woodland (dB/m), log-log interpolated.
+pub fn woodland_db_per_m(f_mhz: f64) -> f64 {
+    let t = &WOODLAND_GAMMA;
+    let i = t[1..t.len() - 1].iter().take_while(|p| f_mhz > p.0).count();
+    let ((f0, g0), (f1, g1)) = (t[i], t[i + 1]);
+    g0 * (g1 / g0).powf((f_mhz / f0).ln() / (f1 / f0).ln())
+}
+
+/// Land cover's part of one path loss under [`ClutterModel::Itu`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClutterLoss {
+    /// Heights above ground the main path is calculated from (P.2108-2 §3.1).
+    pub height_a_m: f64,
+    pub height_b_m: f64,
+    pub end_a_db: f64,
+    pub end_b_db: f64,
+    pub woodland_db: f64,
+}
+
+/// Buffers reused between paths.
+#[derive(Default)]
+pub struct WoodlandScratch {
+    distances: Vec<f64>,
+    canopy: Vec<f64>,
+}
+
+pub fn uses_itu(env: &Environment, method: Method, f_mhz: f64) -> bool {
+    env.clutter_model == ClutterModel::Itu && method == Method::Itm && f_mhz <= ITU_MAX_MHZ
+}
+
+/// End losses and woodland loss over a bare-earth profile. `classes` holds one
+/// land-cover class per point of `terrain`, or nothing without land cover.
+pub fn itu_clutter_loss(
+    env: &Environment,
+    model: &PathModel,
+    terrain: &[f64],
+    classes: &[u8],
+    step_m: f64,
+    heights_agl: (f64, f64),
+    scratch: &mut WoodlandScratch,
+) -> ClutterLoss {
+    let n = terrain.len();
+    let end = |class: Option<&u8>, h: f64| match class {
+        Some(&c) if env.terminal_clutter_loss && is_obstructing_class(c) && env.clutter_height(c) > h => {
+            let r = env.clutter_height(c);
+            (r, terminal_clutter_loss_db(model.f_mhz, h, r, STREET_WIDTH_M))
+        }
+        _ => (h, 0.0),
+    };
+    let (height_a_m, end_a_db) = end(classes.first(), heights_agl.0);
+    let (height_b_m, end_b_db) = end(classes.last(), heights_agl.1);
+    let mut out = ClutterLoss { height_a_m, height_b_m, end_a_db, end_b_db, woodland_db: 0.0 };
+    if n < 3 || classes.len() != n || !classes[1..n - 1].iter().any(|&c| is_woodland_class(c)) {
+        return out;
+    }
+
+    let table = env.clutter_table();
+    let (a, b) = (terrain[0] + height_a_m, terrain[n - 1] + height_b_m);
+    let total = step_m * (n - 1) as f64;
+    let re = pathless_rf::basic::effective_earth_radius_m(model.k_factor);
+    scratch.canopy.clear();
+    scratch.canopy.extend_from_slice(terrain);
+    let mut under = 0usize;
+    for i in 1..n - 1 {
+        if is_woodland_class(classes[i]) {
+            scratch.canopy[i] += table[classes[i] as usize] as f64;
+            let d = step_m * i as f64;
+            let ray = a + (b - a) * d / total - d * (total - d) / (2.0 * re);
+            under += (ray < scratch.canopy[i]) as usize;
+        }
+    }
+    if under == 0 {
+        return out;
+    }
+    // P.833-10 §3.1: through the trees, unless going over them costs less.
+    let through = under as f64 * step_m * woodland_db_per_m(model.f_mhz);
+    scratch.distances.clear();
+    scratch.distances.extend((0..n).map(|i| i as f64 * step_m));
+    let diffraction = |p: &[f64]| model.diffraction_db(&scratch.distances, p, a, b);
+    out.woodland_db = match (diffraction(&scratch.canopy), diffraction(terrain)) {
+        (Some(over), Some(bare)) => through.min((over - bare).max(0.0)),
+        _ => through,
+    };
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn woodland_attenuation_follows_the_p833_table() {
+        for (f, g) in WOODLAND_GAMMA {
+            assert!((woodland_db_per_m(f) - g).abs() < 1e-9, "{f}");
+        }
+        let g = woodland_db_per_m(906.875);
+        assert!(g > 0.16 && g < 0.17, "{g}");
+        assert!(woodland_db_per_m(3000.0) > 0.34 && woodland_db_per_m(50.0) < 0.04);
+    }
 
     #[test]
     fn loss_is_zero_at_clutter_height() {

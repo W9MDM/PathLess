@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::antennas::AntennaLibrary;
+use crate::clutter;
 use crate::dataset::{area_polygon, Dataset};
 use crate::link::{clutter_along, terminal_loss};
 use crate::project::{CoverageOutput, LegendEntry, Project};
@@ -87,6 +88,7 @@ struct Scratch {
     classes: Vec<u8>,
     heights: Vec<f64>,
     distances: Vec<f64>,
+    woodland: clutter::WoodlandScratch,
 }
 
 pub fn run(
@@ -154,6 +156,7 @@ pub fn run(
     let tx_power_after_losses = site.tx_power_dbm - site.line_loss_db - site.other_loss_db;
     let k = model.k_factor;
     let pixel_m = ds.resolution.approx_pixel_m();
+    let itu_clutter = clutter::uses_itu(&project.env, method, f);
     let need_distances = method == Method::Microwave;
 
     let done = AtomicUsize::new(0);
@@ -174,6 +177,7 @@ pub fn run(
             classes: Vec::new(),
             heights: Vec::new(),
             distances: Vec::new(),
+            woodland: Default::default(),
         },
         |s, (y, row)| {
             let lat = region.max_lat - (y as f64 + 0.5) * dlat;
@@ -193,19 +197,39 @@ pub fn run(
                 }
                 let step = info.step_m;
                 clutter_along(project, ds, tx, p, n, step, &mut s.classes, &mut s.clutter);
-                s.heights.clear();
-                s.heights.extend(s.terrain.iter().zip(&s.clutter).map(|(t, c)| t + c));
                 let rx_ground = s.terrain[n - 1];
                 let rx_amsl = rx_ground + cov.rx_height_m;
-                if need_distances {
-                    s.distances.clear();
-                    s.distances.extend((0..n).map(|i| i as f64 * step));
-                }
-                let Some(loss) = model.loss(&s.heights, &s.distances, step, tx_amsl, rx_amsl) else {
+                let path_loss = if itu_clutter {
+                    let h = (site.antenna_height_m, cov.rx_height_m);
+                    let c = clutter::itu_clutter_loss(
+                        &project.env,
+                        &model,
+                        &s.terrain,
+                        &s.classes,
+                        step,
+                        h,
+                        &mut s.woodland,
+                    );
+                    let raised = model.with_heights(c.height_a_m, c.height_b_m);
+                    raised
+                        .loss(&s.terrain, &[], step, tx_amsl, rx_amsl)
+                        .map(|l| l.total_db + c.end_a_db + c.end_b_db + c.woodland_db)
+                } else {
+                    s.heights.clear();
+                    s.heights.extend(s.terrain.iter().zip(&s.clutter).map(|(t, c)| t + c));
+                    if need_distances {
+                        s.distances.clear();
+                        s.distances.extend((0..n).map(|i| i as f64 * step));
+                    }
+                    let rx_class = s.classes.get(n - 1).copied().unwrap_or(0);
+                    let rx_terminal = terminal_loss(project, rx_class, cov.rx_height_m, f);
+                    model
+                        .loss(&s.heights, &s.distances, step, tx_amsl, rx_amsl)
+                        .map(|l| l.total_db + tx_terminal + rx_terminal)
+                };
+                let Some(path_loss) = path_loss else {
                     continue;
                 };
-                let rx_class = s.classes.get(n - 1).copied().unwrap_or(0);
-                let path_loss = loss.total_db + tx_terminal + terminal_loss(project, rx_class, cov.rx_height_m, f);
                 let az = geodesy::initial_bearing_deg(tx, p);
                 let el = elevation_angle_deg(tx_amsl, rx_amsl, d, k);
                 let g_tx =
