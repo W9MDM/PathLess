@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pathless_data::{DemResolution, GeoTransform, LatLon, Raster};
 use pathless_engine::antennas::AntennaLibrary;
 use pathless_engine::dataset::Dataset;
-use pathless_engine::link;
 use pathless_engine::lora::LinkClass;
 use pathless_engine::planner::{
     mesh, reach, MeshRequest, ReachRequest, ReachResult, SkipReason, MAX_EVALUATED_TARGETS, MAX_LISTED_SKIPS,
     MAX_MESH_SITES,
 };
 use pathless_engine::project::Project;
+use pathless_engine::{coverage, link};
 use serde_json::{json, Value};
 
 const PX: f64 = 1.0 / 3600.0;
@@ -107,6 +107,40 @@ fn a_pair_matches_the_link_report() {
     assert_eq!(node.path_loss_db, want.loss.total_db);
     assert!((node.forward.rx_level_dbm - (want.budget_ab.rx_level_dbm + 5.0)).abs() < 1e-9);
     assert!((node.reverse.rx_level_dbm - (want.budget_ba.rx_level_dbm + 5.0)).abs() < 1e-9);
+}
+
+/// The site's line loss, which holds the coax loss, costs the same whichever way the signal goes.
+#[test]
+fn line_loss_counts_when_sending_and_receiving() {
+    const COAX_DB: f64 = 2.17;
+    let lib = AntennaLibrary::load(None).unwrap();
+    let ds = dataset(0.0, false);
+    let run = |line_loss_db: f64| {
+        let sites = vec![site("a", 41.55, -87.25, 30.0, Value::Null), site("b", 41.55, -87.20, 10.0, Value::Null)];
+        let mut p = project(sites, false);
+        p.sites[0].line_loss_db = line_loss_db;
+        p.links = vec![serde_json::from_value(link_json("a", "b")).unwrap()];
+        p.coverage.site_id = Some("a".into());
+        p.coverage.max_radius_km = 1.0;
+        let report = link::analyze(&p, "l", &ds, &lib).unwrap();
+        let node = run_reach(&p, &ds, 50.0, vec![target("n", 41.55, -87.20)]).nodes.remove(0).pair;
+        let (grid, _) = coverage::run(&p, &ds, &lib, |_| {}).unwrap();
+        let levels = [
+            report.budget_ab.fade_margin_db,
+            report.budget_ba.fade_margin_db,
+            node.forward.margin_db,
+            node.reverse.margin_db,
+        ];
+        (levels, grid.values)
+    };
+    let (bare, bare_grid) = run(0.0);
+    let (coax, coax_grid) = run(COAX_DB);
+    for (b, c) in bare.iter().zip(coax) {
+        assert!((b - c - COAX_DB).abs() < 1e-9, "{b} {c}");
+    }
+    let cells: Vec<_> = bare_grid.iter().zip(&coax_grid).filter(|(b, _)| b.is_finite()).collect();
+    assert!(!cells.is_empty());
+    assert!(cells.iter().all(|(b, c)| (f64::from(**b - **c) - COAX_DB).abs() < 1e-3));
 }
 
 #[test]

@@ -190,7 +190,7 @@ fn check_frequency(cov: &CoverageSettings) -> anyhow::Result<f64> {
 
 fn antenna_warning(site: &Site, lib: &AntennaLibrary, f: f64) -> Option<String> {
     let spec = site.antenna_id.as_deref().and_then(|id| lib.spec(id)).filter(|s| !s.covers(f))?;
-    Some(format!("Antenna '{}' is specified for {:.0}–{:.0} MHz", spec.name, spec.min_mhz, spec.max_mhz))
+    Some(format!("Antenna '{}' is specified for {:.0} to {:.0} MHz", spec.name, spec.min_mhz, spec.max_mhz))
 }
 
 /// Reports a finished row, about fifty times a run.

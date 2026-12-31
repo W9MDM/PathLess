@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::coax::CoaxRun;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -146,7 +148,11 @@ pub struct Site {
     pub azimuth_deg: f64,
     pub downtilt_deg: f64,
     pub tx_power_dbm: f64,
+    /// Everything between radio and antenna, sending and receiving.
     pub line_loss_db: f64,
+    /// Where `line_loss_db` comes from; `None` when it was typed in.
+    #[serde(default)]
+    pub coax: Option<CoaxRun>,
     pub other_loss_db: f64,
     pub rx_sensitivity_dbm: f64,
 }
@@ -248,6 +254,7 @@ mod tests {
         }"##;
         let p: Project = serde_json::from_str(json).unwrap();
         assert_eq!(p.sites[0].name, "A");
+        assert_eq!((p.sites[0].line_loss_db, &p.sites[0].coax), (2.0, &None));
         assert_eq!(p.env.clutter_height(41), 15.0);
         assert_eq!(p.env.clutter_table()[41], 15.0);
         assert_eq!(p.data.dem_resolution, DemChoice::ArcSecThird);

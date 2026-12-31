@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.8
+
+- Coax loss: choose the cable, its length in feet and the connectors on the
+  Sites tab. The line loss is worked out from the maker's datasheet and counts
+  when sending and receiving. Web and desktop.
+- Combined coverage (web): one map of the strongest signal from every known node
+  in view, so gaps show. It is the third choice on the Planner tab, and the
+  Coverage tab has a button for it. Uses the same assumed values and device
+  corrections as the planner.
+
+Known limits: heights of existing nodes are assumed, their cable loss is not
+counted, and large views get a coarser grid.
+
 ## 0.1.7
 
 For the web version. The desktop app is unchanged.

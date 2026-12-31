@@ -4,6 +4,7 @@
 import {
   newProject, newSite, newLink, uid, NLCD_CLASSES, CLIMATES, GROUNDS, RAIN_ZONES, DEM_RESOLUTIONS, SITE_COLORS,
 } from './model.js';
+import { withCoax } from './coax.js';
 
 const PREFERRED_MHZ = 906.875;
 const DEM_IDS = DEM_RESOLUTIONS.map(([id]) => id); // coarsest to finest
@@ -154,17 +155,18 @@ export function cleanProject(raw, cfg) {
   for (const s of arr(raw.sites)) {
     if (!isObj(s) || !lonLat(s.lon, s.lat)) { dropped++; continue; }
     const d = newWebSite(s.lat, s.lon, sites.length);
-    sites.push({
+    sites.push(withCoax({
       ...d,
       id: uniqueId(s.id, 'site'),
       name: str(s.name, d.name),
       color: color(s.color, SITE_COLORS[sites.length % SITE_COLORS.length]),
       ...numbers(s, d, ['antennaHeightM', 'azimuthDeg', 'downtiltDeg', 'txPowerDbm', 'lineLossDb', 'otherLossDb', 'rxSensitivityDbm']),
+      coax: s.coax,
       antennaId: str(s.antennaId, null),
       nodeId: str(s.nodeId, null),
       modemPresetId: str(s.modemPresetId, null),
       positionApproximate: bool(s.positionApproximate, false),
-    });
+    }));
   }
   const siteIds = new Set(sites.map((s) => s.id));
 

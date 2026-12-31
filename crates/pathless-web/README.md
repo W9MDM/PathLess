@@ -79,6 +79,13 @@ hardware is known there. Everything else about it comes from the request's
 object maps node ids to catalog ids and replaces what those nodes report. Each
 result's `hardware` says which device and power were used.
 
+`network_coverage` maps the strongest signal from every known node in or near `bbox`
+(west, south, east, north), and from the project's sites when `includeSites` is true.
+It takes `networks`, `maxAgeDays`, `defaults` and `devices` like `plan_reach`, and the
+receiver, frequency, radius, resolution and legend from the project's coverage
+settings, whose output must be `rxDbm`. Large jobs get a coarser grid; the result's
+`network` object says how many nodes were used and the cell size.
+
 ## Fill the cache ahead of time
 
 ```sh
@@ -91,7 +98,12 @@ clear the cache in the admin page while it runs.
 ## API
 
 Each desktop command is `POST /api/<command>` with the same JSON arguments and
-result; failures are `{"error": "..."}`. `fetch_data`, `run_coverage`, `plan_reach`
-and `plan_mesh` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
+result; failures are `{"error": "..."}`. `fetch_data`, `run_coverage`, `plan_reach`,
+`plan_mesh` and `network_coverage` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
 admin login. Visitors are told apart by a cookie, and their terrain, coverage and
 imported antennas live in memory until they go idle or the server restarts.
+
+A site may carry `coax` (`cable`, `lengthFt`, `connectors`, `connectorLossDb`). Its
+`lineLossDb` must then be the loss of that cable at 915 MHz, to 0.01 dB, or the
+request is refused. Cable ids and limits are in `app/ui/js/coax-data.js`. Without
+`coax`, `lineLossDb` is used as given.

@@ -88,6 +88,7 @@ export function newSite(lat, lon, index) {
     downtiltDeg: 0,
     txPowerDbm: 40,
     lineLossDb: 2,
+    coax: null, // { cable, lengthFt, connectors, connectorLossDb } when the line loss is calculated
     otherLossDb: 0,
     rxSensitivityDbm: -100,
   };

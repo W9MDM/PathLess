@@ -364,7 +364,7 @@ export function createPlanner(ctx) {
         ${n.skipped ? `<li>${esc(n.skipped)} left out, because there is no terrain data at their position.</li>` : ''}
         ${s ? `<li>With ${esc(used.preset.name)}, about ${fmt(s.noiseFloorDbm + s.minSnrDb, 0)} dBm is the weakest signal a radio can decode in a quiet place.</li>` : ''}
         <li>This shows where you would hear a node. Being heard also depends on your own power.</li>
-        <li>Height is assumed to be ${esc(used.antennaHeightM)} m for every node. A node on a tower covers far more than shown, and one indoors far less.</li>
+        <li>Height is assumed to be ${esc(used.antennaHeightM)} m for every node. A node on a tower covers far more than shown, and one indoors far less. Cable loss at those nodes is not known and not counted.</li>
         ${used.networks.length > 1 ? '<li>MeshCore and Meshtastic do not talk to each other. Map one network at a time to see its own gaps.</li>' : ''}
       </ul>
       ${list(r.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}
