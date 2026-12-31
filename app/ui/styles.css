@@ -208,3 +208,5 @@ dialog.box.screen::backdrop { background: var(--bg); }
 dialog.box h2 { margin: 0 0 10px; font-size: 16px; }
 dialog.box img { height: 30px; margin-bottom: 14px; }
 dialog.box p { line-height: 1.45; }
+dialog.box input[type=text] { width: 100%; }
+#share-box { width: 480px; }

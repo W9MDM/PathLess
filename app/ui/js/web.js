@@ -221,9 +221,9 @@ export function cleanProject(raw, cfg) {
   return { project, dropped };
 }
 
-/** JSON for a downloaded project file, without runtime-only fields such as _groundM. */
-export function projectToText(p) {
-  return JSON.stringify(p, (k, v) => (k.startsWith('_') ? undefined : v), 2);
+/** JSON for a project file or link, without runtime-only fields such as _groundM. */
+export function projectToText(p, indent = 2) {
+  return JSON.stringify(p, (k, v) => (k.startsWith('_') ? undefined : v), indent);
 }
 
 export function projectFileName(p) {

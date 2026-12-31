@@ -13,10 +13,11 @@ import {
 } from './web.js';
 import { bandCatalog, searchNodes, presetsFor, sensitivityFor, safeSources, closestOmni } from './nodes.js';
 import { esc, fmt } from './html.js';
-import { NETWORKS, initNodeLayers, matchHardware } from './layers.js';
+import { NETWORKS, initNodeLayers, matchHardware, plainText } from './layers.js';
 import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
 import { createPlanner } from './planner.js';
 import { createLogin } from './login.js';
+import { makeLink, readLink, hasSharedProject, LONG_LINK_CHARS } from './share.js';
 
 // ---------------------------------------------------------------- state ----
 const AUTOSAVE_KEY = 'pathless.autosave';
@@ -1211,12 +1212,108 @@ async function openProjectFile() {
   if (!file) return;
   let raw;
   try { raw = JSON.parse(file.text); } catch { throw new Error('this file is not valid JSON'); }
-  const { project, dropped } = cleanProject(raw, webConfig());
+  showOpened(cleanProject(raw, webConfig()));
+}
+
+function showOpened({ project, dropped }) {
   resetProject(project);
   mapView.fitTo([...project.area, ...project.sites.map((s) => [s.lon, s.lat])]);
   if (dropped) toast(`${dropped} site or link entries were unusable and were left out.`, 'error');
   if (projectProblems(project, webConfig()).length) toast('Project opened, but some settings are not allowed here. See the top of the sidebar.', 'error');
   else toast('Project opened. Fetch data to analyze it.', 'ok');
+}
+
+// --------------------------------------------------------- share links ----
+let shareBox = null;
+function shareDialog(html) {
+  if (!shareBox) {
+    shareBox = document.createElement('dialog');
+    shareBox.id = 'share-box';
+    shareBox.className = 'box';
+    shareBox.setAttribute('aria-labelledby', 'share-title');
+    document.body.append(shareBox);
+  }
+  shareBox.innerHTML = html;
+  $('[data-close]', shareBox)?.addEventListener('click', () => shareBox.close());
+  if (!shareBox.open) shareBox.showModal();
+  return shareBox;
+}
+
+async function shareProject() {
+  let url = null;
+  let problem = 'This project is too large for a link.';
+  try { url = await makeLink(projectToText(state.project, 0), location.origin + location.pathname); } catch { problem = 'This browser cannot make project links.'; }
+  const imported = state.project.sites.some((s) => state.catalog.some((a) => a.id === s.antennaId && a.source === 'user'));
+  const box = shareDialog(`
+    <h2 id="share-title">Share this project</h2>
+    ${url ? '' : `<p>${problem} Download it as a file and send that instead.</p>`}
+    <p class="unverified"><b>Anyone with the ${url ? 'link' : 'file'} sees the exact site locations</b>, along with every name and setting in the project.</p>
+    ${url ? `<p>The project is inside the link itself. It is not stored on or sent to this site's server, so a link cannot be taken back, and later changes need a new link.</p>
+      <input type="text" id="share-url" readonly aria-label="Project link">
+      ${url.length > LONG_LINK_CHARS ? `<p class="note">This link is ${url.length} characters long. Some chat apps cut or refuse messages that long. If so, send the file.</p>` : ''}` : ''}
+    ${imported ? '<p class="note">An imported antenna pattern is not included. The other person has to import it too.</p>' : ''}
+    <div class="btnrow">
+      ${url ? '<button class="primary" id="share-copy">Copy link</button>' : ''}
+      <button id="share-file" ${url ? '' : 'class="primary"'}>Download file</button>
+      <button data-close>Close</button>
+    </div>`);
+  $('#share-file', box).addEventListener('click', saveProject);
+  if (!url) return;
+  const field = $('#share-url', box);
+  field.value = url;
+  field.addEventListener('focus', () => field.select());
+  $('#share-copy', box).addEventListener('click', async (e) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      e.target.textContent = 'Copied';
+    } catch {
+      field.focus();
+      e.target.textContent = 'Press Ctrl+C or Cmd+C';
+    }
+  });
+}
+
+const contents = (p) => `${p.sites.length} site${p.sites.length === 1 ? '' : 's'}, ${p.links.length} link${p.links.length === 1 ? '' : 's'}`;
+
+/** Open the project in the address, if there is one, asking first when it would replace work. */
+async function openSharedProject() {
+  const { hash } = location;
+  if (!hasSharedProject(hash)) return;
+  if (!$('#busy').classList.contains('hidden')) {
+    toast('Wait for the current run to finish, then open the link again.', 'error');
+    return;
+  }
+  // Clearing the address stops a reload from opening the link over later edits.
+  const finish = () => { if (location.hash === hash) history.replaceState(history.state, '', location.pathname + location.search); };
+  let opened;
+  try { opened = cleanProject(await readLink(hash), webConfig()); } catch (e) {
+    finish();
+    toast(`The shared project was not opened: ${e.message}.`, 'error');
+    return;
+  }
+  if (location.hash !== hash) return; // a newer link came in meanwhile
+  const text = (p) => projectToText(cleanProject(p, webConfig()).project);
+  const mine = text(state.project);
+  if (mine === text(opened.project)) { finish(); return; }
+  if (mine === text(newWebProject(webConfig()))) {
+    finish();
+    showOpened(opened);
+    return;
+  }
+  const name = (p) => esc(plainText(p.name) ?? 'Untitled project');
+  const box = shareDialog(`
+    <h2 id="share-title">Open the shared project?</h2>
+    <p>This link holds <b>${name(opened.project)}</b> (${contents(opened.project)}).</p>
+    <p>Opening it replaces the project you have open now, <b>${name(state.project)}</b> (${contents(state.project)}).</p>
+    <div class="btnrow">
+      <button class="primary" id="shared-keep" autofocus>Keep mine</button>
+      <button id="shared-save">Download mine</button>
+      <button id="shared-open" class="danger">Replace mine</button>
+    </div>`);
+  $('#shared-keep', box).addEventListener('click', () => box.close());
+  $('#shared-save', box).addEventListener('click', saveProject);
+  $('#shared-open', box).addEventListener('click', () => { box.close(); showOpened(opened); });
+  box.addEventListener('close', finish, { once: true });
 }
 
 function resetProject(p) {
@@ -1315,6 +1412,8 @@ async function initWeb(cfg) {
     },
   });
   $('#tabs [data-tab=planner]').classList.remove('hidden');
+  $('#btn-share').classList.remove('hidden');
+  $('#btn-share').addEventListener('click', shareProject);
 }
 
 async function init() {
@@ -1338,6 +1437,8 @@ async function init() {
   if (pts.length) mapView.fitTo(pts);
   if (webConfig()) {
     initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite });
+    window.addEventListener('hashchange', openSharedProject);
+    openSharedProject();
   }
 }
 
