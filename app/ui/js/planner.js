@@ -2,6 +2,7 @@
 // project's own sites link up. The server does the radio work.
 
 import { esc, fmt } from './html.js';
+import { nodeListHtml } from './nodes.js';
 import { NETWORKS, AGE_CHOICES, plainText } from './layers.js';
 import { NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, CLEAR_MARGIN_DB } from './lora.js';
 
@@ -89,7 +90,8 @@ const lineSample = ({ color, width, dash }) => `<svg width="34" height="10" aria
 
 // --------------------------------------------------------------- planner ---
 /**
- * `ctx` is what the planner needs from the app: cfg, project(), presets(),
+ * `ctx` is what the planner needs from the app: cfg, project(), presets(), devices() for the
+ * node catalog, pickDevice(siteId, node), deviceNotes(siteId),
  * call, busy, unbusy, toast, blocked(), needsLogin(), failed(), bind, row, num, opts, keepInRange,
  * defaultFrequency, mapView, open() to show the tab and afterRun().
  */
@@ -109,7 +111,11 @@ export function createPlanner(ctx) {
     antennaGainDbi: 2,
     txPowerDbm: 22,
     leftOut: new Set(),
+    typicalId: null, // catalog device behind the assumed values
   };
+  const chosen = new Map(); // node id to the catalog device the visitor says it is
+  const picker = { at: null, query: '' }; // open for 'typical', 'site:<id>' or 'node:<id>'
+  const device = (id) => ctx.devices()?.nodes.find((n) => n.id === id);
   const RANGES = {
     maxDistanceKm: [1, maxKm, Math.min(50, maxKm), 'km'],
     siteNoiseRiseDb: [0, 60, 0, 'dB'],
@@ -158,40 +164,44 @@ export function createPlanner(ctx) {
   }
 
   // -------------------------------------------------------------- running ---
-  async function start() {
+  async function start(keepOpen = false) {
     const p = preset();
     if (!p) { ctx.toast('Choose a modem preset first.', 'error'); return; }
     if (ctx.blocked()) return;
     const radio = { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz };
     const reach = form.mode === 'reach';
     const networks = Object.keys(NETWORKS).filter((n) => form.networks[n]);
-    const chosen = reach ? [site(form.siteId)].filter(Boolean) : meshSites();
-    if (reach && !chosen.length) { ctx.toast('Choose a site first.', 'error'); return; }
+    const from = reach ? [site(form.siteId)].filter(Boolean) : meshSites();
+    if (reach && !from.length) { ctx.toast('Choose a site first.', 'error'); return; }
     if (reach && !networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
-    if (!reach && (chosen.length < 2 || chosen.length > MAX_MESH_SITES)) { ctx.toast(`Choose from 2 to ${MAX_MESH_SITES} sites.`, 'error'); return; }
+    if (!reach && (from.length < 2 || from.length > MAX_MESH_SITES)) { ctx.toast(`Choose from 2 to ${MAX_MESH_SITES} sites.`, 'error'); return; }
 
     if (await ctx.needsLogin('The planner')) return;
 
-    const siteIds = chosen.map((s) => s.id);
+    const siteIds = from.map((s) => s.id);
     const used = structuredClone({ ...form, preset: p, networks });
     const request = reach
       ? {
         siteId: form.siteId, radio, maxDistanceKm: form.maxDistanceKm, siteNoiseRiseDb: form.siteNoiseRiseDb, networks, maxAgeDays: Number(form.maxAgeDays),
         defaults: { antennaHeightM: form.antennaHeightM, antennaGainDbi: form.antennaGainDbi, txPowerDbm: form.txPowerDbm },
+        devices: Object.fromEntries(chosen),
       }
       : { siteIds, radio: { ...radio, noiseRiseDb: form.siteNoiseRiseDb }, maxDistanceKm: form.maxDistanceKm };
+    const openId = keepOpen && view?.rows.find((x) => x.i === view.open)?.pair.id;
+    const order = keepOpen && view ? { sort: view.sort, down: view.down, all: view.all, showNoLink: view.showNoLink } : { sort: 'margin', down: true, all: false, showNoLink: true };
     const project = ctx.project();
     const mark = fingerprint(form.mode, siteIds);
     ctx.busy(reach ? 'Checking which nodes this site reaches' : 'Checking links between sites');
     try {
       const result = await ctx.call(reach ? 'plan_reach' : 'plan_mesh', { project, request });
-      const sites = new Map(chosen.map((s) => [s.id, { name: s.name, at: [s.lon, s.lat], approximate: !!s.positionApproximate }]));
+      const sites = new Map(from.map((s) => [s.id, { name: s.name, at: [s.lon, s.lat], approximate: !!s.positionApproximate }]));
       run = { kind: form.mode, result, used, sites, siteIds, fingerprint: mark };
-      view = { rows: reach ? reachRows(run) : meshRows(run), sort: 'margin', down: true, open: null, all: false, showNoLink: true };
+      const rows = reach ? reachRows(run) : meshRows(run);
+      view = { rows, ...order, open: rows.find((x) => openId && x.pair.id === openId)?.i ?? null };
       await ctx.mapView.ready;
       drawMap();
       const points = view.rows.filter((r) => r.to && r.pair.class !== 'noLink').flatMap((r) => [r.from, r.to]);
-      ctx.mapView.fitTo([...points, ...chosen.map((s) => [s.lon, s.lat])]);
+      if (!keepOpen) ctx.mapView.fitTo([...points, ...from.map((s) => [s.lon, s.lat])]);
       ctx.toast('Planner run finished', 'ok');
     } catch (e) {
       ctx.failed('Planner failed', e, 'The planner');
@@ -201,11 +211,43 @@ export function createPlanner(ctx) {
     }
   }
 
+  // -------------------------------------------------------------- devices ---
+  const power = (n) => (n.txPowerDbm == null ? 'TX power not verified' : `${esc(n.txPowerDbm)} dBm`);
+
+  /** A button that opens the device list at `at`, and the list while it is open. */
+  function pickerHtml(at, selectedId, label = 'Choose device') {
+    const open = picker.at === at;
+    return `<button class="small" data-pick="${esc(at)}" aria-expanded="${open}">${open ? 'Close list' : label}</button>
+      ${open ? `<input type="text" class="node-search" placeholder="Search name, maker or chip" aria-label="Search mesh devices" value="${esc(picker.query)}">
+      <div class="node-list" data-selected="${esc(selectedId ?? '')}">${nodeListHtml(ctx.devices(), picker.query, selectedId)}</div>` : ''}`;
+  }
+
+  function siteDevice(s) {
+    if (!ctx.devices()) return '';
+    const n = device(s.nodeId);
+    return `<div class="plan-device"><span class="node-name">${n ? `<b>${esc(n.name)}</b>` : 'No device chosen'}, ${esc(s.txPowerDbm)} dBm</span>
+      ${pickerHtml(`site:${s.id}`, s.nodeId, n ? 'Change device' : 'Choose device')}
+      <div aria-live="polite">${ctx.deviceNotes(s.id).filter((x) => !x.ok).map((x) => `<p class="note unverified">${esc(x.text)}</p>`).join('')}</div></div>`;
+  }
+
+  function pick(at, id) {
+    const n = device(id);
+    if (!n) return;
+    picker.at = null;
+    picker.query = '';
+    if (at.startsWith('site:')) { ctx.pickDevice(at.slice(5), n); return; }
+    if (at.startsWith('node:')) { chosen.set(at.slice(5), n.id); start(true); return; }
+    form.typicalId = n.id;
+    if (n.txPowerDbm != null) form.txPowerDbm = n.txPowerDbm;
+    if (n.stockAntennaGainDbi != null) form.antennaGainDbi = n.stockAntennaGainDbi;
+  }
+
   // ----------------------------------------------------------------- form ---
   function renderForm() {
     const p = preset();
     const sites = ctx.project().sites;
     const reach = form.mode === 'reach';
+    const typical = device(form.typicalId);
     const ecosystems = [...new Set(ctx.presets().map((x) => x.ecosystem))];
     const presetSelect = `<select data-bind="presetId">${ecosystems.map((e) => `<optgroup label="${esc(e)}">${ctx.presets().filter((x) => x.ecosystem === e)
       .map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (SF${esc(x.sf)}, ${esc(x.bwKhz)} kHz)</option>`).join('')}</optgroup>`).join('')}</select>`;
@@ -218,7 +260,8 @@ export function createPlanner(ctx) {
       </div>
       <div class="card" id="plan-form">
         ${reach ? row('Site', `<select data-bind="siteId">${opts(sites.map((s) => [s.id, s.name]), form.siteId)}</select>`) : `
-          <h4>Sites</h4>${sites.map((s) => `<label class="chk"><input type="checkbox" data-mesh="${esc(s.id)}" ${form.leftOut.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>`).join('')}`}
+          <h4>Sites</h4>${sites.map((s) => `<label class="chk"><input type="checkbox" data-mesh="${esc(s.id)}" ${form.leftOut.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>${siteDevice(s)}`).join('')}`}
+        ${reach && site(form.siteId) ? siteDevice(site(form.siteId)) : ''}
         ${reach && site(form.siteId)?.positionApproximate ? '<p class="note unverified">The position of this site is approximate. Confirm it on the Sites tab first.</p>' : ''}
         <h4>Radio</h4>
         ${row('Modem preset', presetSelect)}
@@ -233,6 +276,10 @@ export function createPlanner(ctx) {
           ${others.length ? `<p class="note unverified">${others.join(' and ')} nodes cannot decode a ${esc(p.ecosystem)} signal. For them the result only shows radio range.</p>` : ''}
           ${row('Heard within', `<select data-bind="maxAgeDays">${AGE_CHOICES.map(([d, l]) => `<option value="${d}">${l}</option>`).join('')}</select>`)}
           <h4>Assumed for those nodes</h4>
+          <p class="note">Meshtastic nodes report their hardware, and its power is used when it is known. MeshCore nodes do not. Pick what most people run, or type the values.</p>
+          ${ctx.devices() ? `<div class="plan-device"><span class="node-name">${typical ? `<b>${esc(typical.name)}</b>, ${power(typical)}` : 'No typical device chosen'}</span>
+          ${pickerHtml('typical', form.typicalId)}
+          ${typical?.txPowerDbm === null ? `<p class="note unverified">Its TX power is not verified, so ${esc(form.txPowerDbm)} dBm is kept.</p>` : ''}</div>` : ''}
           ${row('Antenna height', num('antennaHeightM', '0.5'), 'm')}
           ${row('Antenna gain', num('antennaGainDbi', '0.5'), 'dBi')}
           ${row('TX power, unknown hardware', num('txPowerDbm', '0.5'), 'dBm')}` : ''}
@@ -273,7 +320,7 @@ export function createPlanner(ctx) {
         <li>${esc(used.preset.name)}: SF${esc(used.preset.sf)}, ${esc(used.preset.bwKhz)} kHz at ${esc(used.frequencyMhz)} MHz, up to ${esc(used.maxDistanceKm)} km.</li>
         <li>Receiver noise figure of ${NOISE_FIGURE_DB} dB, plus ${esc(used.siteNoiseRiseDb)} dB of extra noise at ${reach ? 'your site and none at the other nodes' : 'every site'}.</li>
         ${reach ? `<li>${used.networks.map((n) => NETWORKS[n].label).join(' and ')} nodes heard within ${esc(used.maxAgeDays)} ${used.maxAgeDays === '1' ? 'day' : 'days'}.</li>
-        <li>Antenna height ${esc(used.antennaHeightM)} m and gain ${esc(used.antennaGainDbi)} dBi for each node. TX power comes from the hardware model when it is known, otherwise ${esc(used.txPowerDbm)} dBm.</li>
+        <li>Antenna height ${esc(used.antennaHeightM)} m and gain ${esc(used.antennaGainDbi)} dBi for each node. TX power comes from the device when it is known, otherwise ${esc(used.txPowerDbm)} dBm.</li>
         ${assumedCounts(rows)}` : '<li>Height, antenna, power and sensitivity come from the Sites tab.</li>'}
       </ul>
       ${list(r.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}
@@ -323,11 +370,24 @@ export function createPlanner(ctx) {
     return `<table class="plan"><thead><tr>${head('name', run.kind === 'reach' ? 'Node' : 'Sites')}${head('distance', 'km')}${head('margin', 'Margin')}<th>Result</th></tr></thead>
       <tbody id="plan-rows">${shown.map((x) => {
     const c = CLASSES[x.pair.class];
-    return `<tr class="${x.i === open ? 'open' : ''}"><td><button data-row="${x.i}" aria-expanded="${x.i === open}">${esc(x.label)}</button>${x.approximate ? ' <span class="badge warn">approx.</span>' : ''}</td>
+    return `<tr class="${x.i === open ? 'open' : ''}"><td><button data-row="${x.i}" aria-expanded="${x.i === open}">${esc(x.label)}</button>${x.approximate ? ' <span class="badge warn">approx.</span>' : ''}${x.hardware ? `<div class="sub">${hardwareText(x)}</div>` : ''}</td>
         <td class="num">${fmt(x.pair.distanceKm, 1)}</td><td class="num">${fmt(x.pair.marginDb, 1)}</td><td class="res">${c.mark} ${c.label}</td></tr>
         ${x.i === open ? `<tr class="detail"><td colspan="4">${renderDetail(x)}</td></tr>` : ''}`;
   }).join('')}</tbody></table>
       ${shown.length < sorted.length ? `<button id="plan-all">Show all ${sorted.length}</button>` : ''}`;
+  }
+
+  function hardwareText({ hardware: h, assumed }) {
+    const name = plainText(h.device, 80) ?? plainText(h.reported, 40) ?? 'Unknown device';
+    return `${esc(name)}, ${fmt(h.txPowerDbm, 0)} dBm${assumed.includes('txPowerDbm') ? ' assumed' : ''}`;
+  }
+
+  function nodeDevice(x) {
+    if (!x.hardware || !ctx.devices()) return '';
+    const h = x.hardware, id = x.pair.id;
+    return `<div class="plan-device"><span class="node-name">Device: ${hardwareText(x)}${h.chosen ? ' (your choice)' : h.reported ? ` (reports ${esc(plainText(h.reported, 40))})` : ''}</span>
+      ${pickerHtml(`node:${id}`, h.deviceId, 'Correct the device')}
+      ${chosen.has(id) ? `<button class="small" data-unpick="${esc(id)}">Undo my choice</button>` : ''}</div>`;
   }
 
   function renderDetail(x) {
@@ -344,6 +404,7 @@ export function createPlanner(ctx) {
       </table>
       <p class="note">Weaker direction: ${p.weaker === 'reverse' ? 'second column' : 'first column'}. Bearing ${fmt(p.bearingDeg, 0)}°, path loss ${fmt(p.pathLossDb)} dB.
       ${p.lineOfSight ? (p.fresnel60Clear ? 'Line of sight is clear.' : 'Line of sight, but terrain or trees reach into the Fresnel zone.') : 'No line of sight.'}</p>
+      ${nodeDevice(x)}
       ${x.assumed.length ? `<p class="note">Assumed: ${esc(x.assumed.map(fieldName).join(', '))}.</p>` : ''}
       ${list(p.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}`;
   }
@@ -359,6 +420,7 @@ export function createPlanner(ctx) {
     ctx.bind(panel.querySelector('#plan-form'), form, (key, value) => {
       if (key === 'presetId') usePreset(value);
       if (key === 'siteId' && site(value)?.modemPresetId && site(value).modemPresetId !== form.presetId) usePreset(site(value).modemPresetId);
+      if (key === 'txPowerDbm') form.typicalId = null;
       if (RANGES[key]) {
         ctx.keepInRange(form, key, ...RANGES[key]);
         panel.querySelector(`[data-bind="${key}"]`).value = form[key];
@@ -366,13 +428,23 @@ export function createPlanner(ctx) {
     });
     for (const b of panel.querySelectorAll('[data-plan]')) b.addEventListener('click', () => { form.mode = b.dataset.plan; again(); });
     for (const c of panel.querySelectorAll('[data-mesh]')) c.addEventListener('change', () => { if (c.checked) form.leftOut.delete(c.dataset.mesh); else form.leftOut.add(c.dataset.mesh); });
-    panel.querySelector('#plan-run').addEventListener('click', start);
+    const formBox = panel.querySelector('#plan-form');
+    formBox.addEventListener('click', (e) => { if (pickerClick(e)) { again(); panel.querySelector('#plan-form .node-search')?.focus(); } });
+    formBox.addEventListener('input', filterList);
+    panel.querySelector('#plan-run').addEventListener('click', () => start());
     if (!run) return;
     panel.querySelector('#plan-nolink').addEventListener('change', (e) => { view.showNoLink = e.target.checked; drawMap(); });
     panel.querySelector('#plan-clear').addEventListener('click', () => { reset(); again(); });
+    panel.querySelector('#plan-table').addEventListener('input', filterList);
     panel.querySelector('#plan-table').addEventListener('click', (e) => {
       const b = e.target.closest('button');
       if (!b) return;
+      const table = panel.querySelector('#plan-table');
+      if (b.dataset.pick || b.dataset.node || b.dataset.unpick) {
+        if (pickerClick(e)) table.innerHTML = renderTable();
+        table.querySelector('.node-search')?.focus();
+        return;
+      }
       let focus = null;
       if (b.dataset.sort) {
         view.down = view.sort === b.dataset.sort ? !view.down : b.dataset.sort === 'margin';
@@ -386,6 +458,26 @@ export function createPlanner(ctx) {
       panel.querySelector('#plan-table').innerHTML = renderTable();
       if (focus) panel.querySelector(focus).focus({ preventScroll: true });
     });
+  }
+
+  /** Handle a click on a device picker. True when what is on screen must be drawn again. */
+  function pickerClick(e) {
+    const b = e.target.closest('button');
+    if (b?.dataset.pick) {
+      picker.at = picker.at === b.dataset.pick ? null : b.dataset.pick;
+      picker.query = '';
+      return true;
+    }
+    if (b?.dataset.node) { pick(picker.at, b.dataset.node); return true; }
+    if (b?.dataset.unpick) { chosen.delete(b.dataset.unpick); start(true); }
+    return false;
+  }
+
+  function filterList(e) {
+    if (!e.target.classList.contains('node-search')) return;
+    picker.query = e.target.value;
+    const el = e.target.parentElement.querySelector('.node-list');
+    el.innerHTML = nodeListHtml(ctx.devices(), picker.query, el.dataset.selected);
   }
 
   function reset() {
@@ -405,7 +497,7 @@ function reachRows(run) {
   const from = run.sites.get(run.siteIds[0]).at;
   return list(run.result.nodes).filter(okPair).map((n, i) => {
     const to = point(n.lon, n.lat);
-    return { i, label: plainText(n.name) ?? plainText(n.id) ?? 'Unnamed node', approximate: n.positionApproximate === true, assumed: list(n.assumed).map(String), pair: n, from, to, markAt: to };
+    return { i, label: plainText(n.name) ?? plainText(n.id) ?? 'Unnamed node', approximate: n.positionApproximate === true, assumed: list(n.assumed).map(String), hardware: n.hardware ?? null, pair: n, from, to, markAt: to };
   });
 }
 

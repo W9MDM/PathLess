@@ -75,7 +75,9 @@ a set of sites against each other. Each job loads its own terrain, no finer than
 project's, and coarser when the area is large; the result's warnings say which was
 used. A node's transmit power and antenna gain come from the node catalog when its
 hardware is known there. Everything else about it comes from the request's
-`defaults`, and each node lists those fields under `assumed`.
+`defaults`, and each node lists those fields under `assumed`. The optional `devices`
+object maps node ids to catalog ids and replaces what those nodes report. Each
+result's `hardware` says which device and power were used.
 
 ## Fill the cache ahead of time
 

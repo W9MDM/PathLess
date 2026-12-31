@@ -14,7 +14,7 @@ use pathless_engine::lora::Modem;
 use pathless_engine::planner::{self, MeshRequest, RadioSettings, ReachRequest, TargetNode};
 use pathless_engine::project::{DemChoice, Project};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::admin::internal;
 use crate::jobs::{self, Job, Kind};
@@ -61,6 +61,10 @@ pub struct Reach {
     #[serde(default)]
     max_age_days: Option<f64>,
     defaults: Defaults,
+    /// Catalog device the visitor chose for a node, by node id. It replaces the
+    /// hardware the node reports.
+    #[serde(default)]
+    devices: HashMap<String, String>,
 }
 
 /// Published figures for one hardware model.
@@ -70,32 +74,60 @@ struct Hardware {
     antenna_gain_dbi: Option<f64>,
 }
 
-/// Hardware by the name a node reports. Some names cover several products; a
-/// figure they disagree on is left unknown.
-fn read_catalog(text: &str) -> HashMap<String, Hardware> {
+/// A catalog entry, or the figures shared by all entries a reported name fits.
+#[derive(Debug, Clone, PartialEq)]
+struct Device {
+    hardware: Hardware,
+    /// Id and name, unless the reported name fits several products.
+    entry: Option<(String, String)>,
+}
+
+#[derive(Default)]
+struct Catalog {
+    by_id: HashMap<String, Device>,
+    /// By the name a node reports. Some names cover several products; a figure
+    /// they disagree on is left unknown.
+    by_model: HashMap<String, Device>,
+}
+
+fn read_catalog(text: &str) -> Catalog {
     let catalog: Value = serde_json::from_str(text).unwrap_or_default();
-    let mut out: HashMap<String, Hardware> = HashMap::new();
+    let mut out = Catalog::default();
     for node in catalog["nodes"].as_array().into_iter().flatten() {
-        let this = Hardware {
-            tx_power_dbm: node["txPowerDbm"].as_f64(),
-            antenna_gain_dbi: node["stockAntennaGainDbi"].as_f64(),
+        let this = Device {
+            hardware: Hardware {
+                tx_power_dbm: node["txPowerDbm"].as_f64(),
+                antenna_gain_dbi: node["stockAntennaGainDbi"].as_f64(),
+            },
+            entry: node["id"].as_str().zip(node["name"].as_str()).map(|(id, name)| (id.into(), name.into())),
         };
+        if let Some((id, _)) = &this.entry {
+            out.by_id.insert(id.clone(), this.clone());
+        }
         for model in node["hwModels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            out.entry(model.to_string())
+            out.by_model
+                .entry(model.to_string())
                 .and_modify(|known| {
-                    known.tx_power_dbm = known.tx_power_dbm.filter(|v| Some(*v) == this.tx_power_dbm);
-                    known.antenna_gain_dbi = known.antenna_gain_dbi.filter(|v| Some(*v) == this.antenna_gain_dbi);
+                    let (k, t) = (&mut known.hardware, this.hardware);
+                    k.tx_power_dbm = k.tx_power_dbm.filter(|v| Some(*v) == t.tx_power_dbm);
+                    k.antenna_gain_dbi = k.antenna_gain_dbi.filter(|v| Some(*v) == t.antenna_gain_dbi);
+                    known.entry = None;
                 })
-                .or_insert(this);
+                .or_insert_with(|| this.clone());
         }
     }
     out
 }
 
-static CATALOG: LazyLock<HashMap<String, Hardware>> = LazyLock::new(|| read_catalog(NODE_CATALOG));
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| read_catalog(NODE_CATALOG));
 
-fn target(node: Node, catalog: &HashMap<String, Hardware>, defaults: Defaults) -> TargetNode {
-    let hardware = node.hw_model.as_ref().and_then(|m| catalog.get(m));
+/// The node as the planner needs it, and what the visitor is told about its
+/// hardware. `chosen` is the catalog id the visitor picked for it.
+fn target(node: Node, catalog: &Catalog, chosen: Option<&String>, defaults: Defaults) -> (TargetNode, Value) {
+    let picked = chosen.and_then(|id| catalog.by_id.get(id));
+    let device = picked.or_else(|| node.hw_model.as_ref().and_then(|m| catalog.by_model.get(m)));
+    let hardware = device.map(|d| d.hardware);
+    let entry = device.and_then(|d| d.entry.as_ref());
     let mut assumed = vec!["antennaHeightM".to_string()];
     let mut or_default = |known: Option<f64>, field: &str, default: f64| {
         known.unwrap_or_else(|| {
@@ -106,7 +138,15 @@ fn target(node: Node, catalog: &HashMap<String, Hardware>, defaults: Defaults) -
     let antenna_gain_dbi =
         or_default(hardware.and_then(|h| h.antenna_gain_dbi), "antennaGainDbi", defaults.antenna_gain_dbi);
     let tx_power_dbm = or_default(hardware.and_then(|h| h.tx_power_dbm), "txPowerDbm", defaults.tx_power_dbm);
-    TargetNode {
+    let about = json!({
+        "reported": node.hw_model,
+        "deviceId": entry.map(|e| &e.0),
+        "device": entry.map(|e| &e.1),
+        "chosen": picked.is_some(),
+        "txPowerDbm": tx_power_dbm,
+        "antennaGainDbi": antenna_gain_dbi,
+    });
+    let target = TargetNode {
         id: node.id,
         name: node.name,
         lat: node.lat,
@@ -118,7 +158,8 @@ fn target(node: Node, catalog: &HashMap<String, Hardware>, defaults: Defaults) -
         noise_rise_db: None,
         position_approximate: node.position_approximate,
         assumed,
-    }
+    };
+    (target, about)
 }
 
 fn check(p: &Project, s: &Settings, radio: &RadioSettings, max_distance_km: f64) -> Result<(), String> {
@@ -217,6 +258,9 @@ pub async fn plan_reach(
         if let Some(n) = r.networks.iter().find(|n| !nodes::networks().any(|known| known == *n)) {
             return Err(format!("Unknown network '{}'", n.chars().take(40).collect::<String>()));
         }
+        if r.devices.values().any(|id| !CATALOG.by_id.contains_key(id)) {
+            return Err("A chosen device is not in the catalog".into());
+        }
         let site = project.site(&r.site_id).ok_or("Choose a site")?;
         validate::site_in_region(site, &s)?;
         Ok(LatLon::new(site.lat, site.lon))
@@ -243,7 +287,14 @@ pub async fn plan_reach(
     if found.is_empty() {
         notes.push("No known nodes are within the maximum distance".to_string());
     }
-    let targets: Vec<TargetNode> = found.into_iter().map(|n| target(n, &CATALOG, r.defaults)).collect();
+    let mut hardware = HashMap::new();
+    let mut targets = Vec::with_capacity(found.len());
+    for n in found {
+        let chosen = r.devices.get(&n.id);
+        let (t, about) = target(n, &CATALOG, chosen, r.defaults);
+        hardware.insert(t.id.clone(), about);
+        targets.push(t);
+    }
     // Height is always assumed, so fewer than three means the catalog was used.
     if targets.iter().any(|t| t.assumed.len() < 3) {
         notes.push(FROM_CATALOG.to_string());
@@ -257,7 +308,13 @@ pub async fn plan_reach(
     };
     let antennas = library(&state, &headers);
     submit(&state, &headers, terrain, notes, move |project, ds, job| {
-        planner::reach(project, &request, ds, &antennas, |p| job.set_progress(p))
+        let result = planner::reach(project, &request, ds, &antennas, |p| job.set_progress(p))?;
+        let mut result = serde_json::to_value(result)?;
+        for n in result["nodes"].as_array_mut().into_iter().flatten() {
+            let about = n["id"].as_str().and_then(|id| hardware.remove(id));
+            n["hardware"] = about.unwrap_or_default();
+        }
+        Ok(result)
     })
 }
 
@@ -295,21 +352,21 @@ pub async fn plan_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn catalog_figures_are_used_only_when_known_and_agreed() {
         let text = json!({"nodes": [
-            {"hwModels": ["A"], "txPowerDbm": 22, "stockAntennaGainDbi": 2},
-            {"hwModels": ["B", "C"], "txPowerDbm": 21, "stockAntennaGainDbi": null},
-            {"hwModels": ["C"], "txPowerDbm": 30},
+            {"id": "a", "name": "Dev A", "hwModels": ["A"], "txPowerDbm": 22, "stockAntennaGainDbi": 2},
+            {"id": "b", "name": "Dev B", "hwModels": ["B", "C"], "txPowerDbm": 21, "stockAntennaGainDbi": null},
+            {"id": "c", "name": "Dev C", "hwModels": ["C"], "txPowerDbm": 30},
             {"hwModels": null, "txPowerDbm": 5},
             {"txPowerDbm": 5},
         ]});
         let catalog = read_catalog(&text.to_string());
-        assert_eq!(catalog["A"], Hardware { tx_power_dbm: Some(22.0), antenna_gain_dbi: Some(2.0) });
-        assert_eq!(catalog["C"], Hardware { tx_power_dbm: None, antenna_gain_dbi: None });
-        assert!(read_catalog("junk").is_empty());
+        let shared = &catalog.by_model["C"];
+        assert_eq!(shared.hardware, Hardware { tx_power_dbm: None, antenna_gain_dbi: None });
+        assert_eq!(shared.entry, None);
+        assert!(read_catalog("junk").by_model.is_empty());
 
         let node = |hw: Option<&str>| Node {
             id: "x".into(),
@@ -325,7 +382,7 @@ mod tests {
             sources: vec![],
         };
         let defaults = Defaults { antenna_height_m: 4.0, antenna_gain_dbi: 1.0, tx_power_dbm: 20.0 };
-        let t = |hw| target(node(hw), &catalog, defaults);
+        let t = |hw| target(node(hw), &catalog, None, defaults).0;
         let a = t(Some("A"));
         assert_eq!((a.tx_power_dbm, a.antenna_gain_dbi, a.antenna_height_m), (22.0, 2.0, 4.0));
         assert_eq!(a.assumed, ["antennaHeightM"]);
@@ -336,6 +393,18 @@ mod tests {
             assert_eq!(unknown.assumed, ["antennaHeightM", "antennaGainDbi", "txPowerDbm"]);
             assert!(unknown.position_approximate);
         }
+        // A device the visitor picks wins over the reported one.
+        let (c, about) = target(node(Some("A")), &catalog, Some(&"c".to_string()), defaults);
+        assert_eq!((c.tx_power_dbm, c.antenna_gain_dbi), (30.0, 1.0));
+        assert_eq!(
+            (&about["device"], &about["chosen"], &about["reported"]),
+            (&json!("Dev C"), &json!(true), &json!("A"))
+        );
+        let (_, about) = target(node(Some("C")), &catalog, None, defaults);
+        assert_eq!(
+            (&about["device"], &about["chosen"], &about["txPowerDbm"]),
+            (&json!(null), &json!(false), &json!(20.0))
+        );
     }
 
     #[test]

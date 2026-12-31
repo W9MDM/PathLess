@@ -1,6 +1,7 @@
 // Mesh node catalog lookups (web mode). Any spec may be null, which means it
 // was not verified: callers must say so and never treat it as zero.
 
+import { esc } from './html.js';
 import { inBand, overlapsBand } from './web.js';
 
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -30,6 +31,14 @@ export function searchNodes(catalog, query) {
   const byName = (a, b) => String(a).localeCompare(String(b));
   for (const nodes of groups.values()) nodes.sort((a, b) => byName(a.name, b.name));
   return [...groups].sort((a, b) => byName(a[0], b[0]));
+}
+
+/** The picker's list: matching nodes by maker, each a button with data-node. */
+export function nodeListHtml(catalog, query, selectedId) {
+  return searchNodes(catalog, query).map(([maker, nodes]) => `<h5>${esc(maker)}</h5>${nodes.map((n) => `
+    <button data-node="${esc(n.id)}" class="${n.id === selectedId ? 'selected' : ''}">${esc(n.name)}${n.discontinued ? ' <span class="badge">discontinued</span>' : ''}
+    <div class="sub">${esc(n.chip ?? 'chip not verified')} · ${n.txPowerDbm == null ? 'TX power not verified' : `${esc(n.txPowerDbm)} dBm`}</div></button>`).join('')}`).join('')
+    || '<p class="note">No node matches that search.</p>';
 }
 
 /** Presets for the node's ecosystems, or all of them when that is unknown. */

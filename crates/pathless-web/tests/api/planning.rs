@@ -51,6 +51,7 @@ async fn reach_uses_known_nodes_and_leaves_loaded_terrain_alone() {
     assert_eq!((&result["requested"], &result["evaluated"]), (&json!(3), &json!(3)), "{result}");
     let node = result["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "!00000001").unwrap();
     assert_eq!(node["assumed"], json!(["antennaHeightM", "antennaGainDbi", "txPowerDbm"]));
+    assert_eq!((&node["hardware"]["txPowerDbm"], &node["hardware"]["device"]), (&json!(20.0), &json!(null)));
     assert!(node["marginDb"].is_f64() && node["forward"]["rxLevelDbm"].is_f64());
     assert!(warned(result, "about 31 m"), "{}", result["warnings"]);
     assert_eq!(job["progress"]["stage"], "planner");
@@ -64,6 +65,12 @@ async fn reach_uses_known_nodes_and_leaves_loaded_terrain_alone() {
     });
     let job = s.finish(&s.post("plan_reach", &me, recent).await, &me).await;
     assert_eq!((&job["result"]["requested"], &job["result"]["nodes"][0]["id"]), (&json!(1), &json!("!00000001")));
+    let picked = reach(|r| r["devices"] = json!({"!00000001": "heltec-wifi-lora-32-v3"}));
+    let job = s.finish(&s.post("plan_reach", &me, picked).await, &me).await;
+    let louder = job["result"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "!00000001").unwrap();
+    assert_eq!((&louder["hardware"]["txPowerDbm"], &louder["hardware"]["chosen"]), (&json!(21.0), &json!(true)));
+    let gain = |n: &Value| n["reverse"]["marginDb"].as_f64().unwrap();
+    assert!((gain(louder) - gain(node) - 1.0).abs() < 1e-6, "one dB more power gives one dB more margin");
     let none = reach(|r| r["maxDistanceKm"] = json!(0.5));
     let job = s.finish(&s.post("plan_reach", &me, none).await, &me).await;
     assert_eq!(job["result"]["requested"], 0);
@@ -93,7 +100,7 @@ async fn planner_requests_are_checked_before_queueing() {
     let c = s.post("web_config", "", json!({})).await.body;
     assert_eq!(c["limits"]["maxPlannerKm"], 80.0);
     type Change = fn(&mut Value);
-    let bad: [(Change, &str); 7] = [
+    let bad: [(Change, &str); 8] = [
         (|r| r["radio"] = radio(433.0), "902 to 928 MHz"),
         (|r| r["radio"]["sf"] = json!(20), "preading"),
         (|r| r["maxDistanceKm"] = json!(81), "Maximum distance"),
@@ -101,6 +108,7 @@ async fn planner_requests_are_checked_before_queueing() {
         (|r| r["networks"] = json!(["lorawan"]), "Unknown network"),
         (|r| r["defaults"]["txPowerDbm"] = json!(500), "transmit power"),
         (|r| r["maxAgeDays"] = json!(-1), "Node age"),
+        (|r| r["devices"] = json!({"!00000001": "nope"}), "not in the catalog"),
     ];
     for (change, text) in bad {
         let r = s.post("plan_reach", "", reach(change)).await;

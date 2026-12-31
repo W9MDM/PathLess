@@ -169,9 +169,9 @@ function loadPrefs() {
 
 /**
  * Set up the node layers. `idle()` says whether a map click may open a popup,
- * `addAsSite(node)` turns a node into a project site.
+ * `addAsSite(node)` turns a node into a project site and `cover(node)` also runs its coverage.
  */
-export async function initNodeLayers({ mapView, box, call, idle, addAsSite }) {
+export async function initNodeLayers({ mapView, box, call, idle, addAsSite, cover }) {
   const prefs = loadPrefs();
   let nodes = [];
   let networks = [];
@@ -200,6 +200,7 @@ export async function initNodeLayers({ mapView, box, call, idle, addAsSite }) {
     const one = (n) => {
       el.innerHTML = nodeCard(n, Date.now()) + (picked.length > 1 ? '<button class="small" data-back>Back to list</button>' : '');
       el.querySelector('[data-add]').addEventListener('click', () => { popup.remove(); addAsSite(n); });
+      el.querySelector('[data-cover]').addEventListener('click', () => { popup.remove(); cover(n); });
       el.querySelector('[data-back]')?.addEventListener('click', many);
     };
     const many = () => {
@@ -279,5 +280,5 @@ function nodeCard(n, now) {
       ${n.altitudeM == null ? '' : line('Reported altitude', `${fmt(n.altitudeM, 0)} m`)}
       ${line('Source', esc(n.sources.join(', ')) || unknown)}
     </table>
-    <button class="primary" data-add>Add as site</button>`;
+    <div class="btnrow"><button class="primary" data-cover>Coverage from here</button><button data-add>Add as site</button></div>`;
 }

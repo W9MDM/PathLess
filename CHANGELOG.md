@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.7
+
+For the web version. The desktop app is unchanged.
+
+- Device picker in the planner, for your own sites and for the existing nodes.
+  Choosing a typical device fills in the power assumed for nodes that do not
+  report their hardware.
+- Planner results show each node's device and transmit power, and whether the
+  power was assumed. A wrong or unknown device can be corrected there, and the
+  check runs again.
+- "Coverage from here" on a node's popup adds it as a site, loads the terrain
+  and runs coverage.
+- `deploy/`: `pathless-admin-password` sets the admin password.
+
 ## 0.1.6
 
 For the web version. The desktop app is unchanged.

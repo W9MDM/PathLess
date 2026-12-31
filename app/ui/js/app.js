@@ -11,7 +11,7 @@ import {
   defaultFrequency, inBand, overlapsBand, dataAreaKm2, serviceRegion, inRegion, regionText, bandText, allowedDem, newWebProject, newWebSite, newWebLink,
   projectProblems, fixProblems, cleanProject, projectToText, projectFileName,
 } from './web.js';
-import { bandCatalog, searchNodes, presetsFor, sensitivityFor, safeSources, closestOmni } from './nodes.js';
+import { bandCatalog, nodeListHtml, presetsFor, sensitivityFor, safeSources, closestOmni } from './nodes.js';
 import { esc, fmt } from './html.js';
 import { NETWORKS, initNodeLayers, matchHardware, plainText } from './layers.js';
 import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
@@ -480,8 +480,9 @@ async function planData() {
   } catch (e) { if (!login?.refused(e, 'The terrain check')) toast(e.message, 'error'); }
 }
 
+/** True when the terrain is ready. */
 async function fetchData() {
-  if (!requireArea() || blockedByProblems() || await needsLogin('Fetching terrain')) return;
+  if (!requireArea() || blockedByProblems() || await needsLogin('Fetching terrain')) return false;
   busy('Fetching terrain & clutter');
   try {
     state.dataStatus = await call('fetch_data', { project: state.project });
@@ -490,8 +491,10 @@ async function fetchData() {
     invalidateLinks();
     renderMap();
     await refreshGroundElevations();
+    return true;
   } catch (e) {
     failed('Data fetch failed', e, 'Fetching terrain');
+    return false;
   } finally {
     unbusy();
     if (state.tab === 'project') renderPanel();
@@ -598,7 +601,7 @@ function renderNodeBox(box, s) {
       <button id="node-choose" class="small">${picker.open ? 'Close list' : node ? 'Change' : 'Choose node'}</button>
       ${s.nodeId ? '<button id="node-clear" class="small">Remove</button>' : ''}
     </div>
-    ${picker.open ? `<input type="text" id="node-search" placeholder="Search name, maker or chip" aria-label="Search mesh nodes" value="${esc(picker.query)}"><div id="node-list"></div>` : ''}
+    ${picker.open ? `<input type="text" id="node-search" class="node-search" placeholder="Search name, maker or chip" aria-label="Search mesh nodes" value="${esc(picker.query)}"><div id="node-list" class="node-list"></div>` : ''}
     <div class="row"><label for="node-preset">Modem preset</label><select id="node-preset"><option value="">Choose a preset</option>${ecosystems.map((e) =>
     `<optgroup label="${esc(e)}">${presets.filter((x) => x.ecosystem === e).map(presetOption).join('')}</optgroup>`).join('')}</select></div>
     ${preset?.defaultFreqMhz != null ? `<p class="note">The usual frequency for this preset is ${esc(preset.defaultFreqMhz)} MHz. Links and coverage keep their own setting.</p>` : ''}
@@ -628,9 +631,9 @@ function renderNodeBox(box, s) {
   }
 }
 
-/** Turn a node from the map layers into a project site. */
-function addNodeAsSite(node) {
-  if (!allowPoint({ lat: node.lat, lng: node.lon }) || siteLimitReached()) return;
+/** Turn a node from the map layers into a project site. Resolves to the site, or null. */
+async function addNodeAsSite(node) {
+  if (!allowPoint({ lat: node.lat, lng: node.lon }) || siteLimitReached()) return null;
   const cat = state.nodeCatalog;
   const net = NETWORKS[node.network].label;
   const s = newWebSite(node.lat, node.lon, state.project.sites.length);
@@ -647,8 +650,9 @@ function addNodeAsSite(node) {
   const assumed = [`Antenna height of ${s.antennaHeightM} m is assumed. Enter the real height.`];
   if (preset) assumed.push(`The modem preset ${preset.name} is assumed for ${net}.`);
   const matches = matchHardware(cat, node.hwModel);
+  let ready = null;
   if (matches.length === 1) {
-    pickNode(s, matches[0]);
+    ready = pickNode(s, matches[0]);
     assumed.push(`Matched to ${matches[0].name} from the reported model ${node.hwModel}. The values below are for stock hardware.`);
   } else {
     assumed.push(`${node.hwModel ? `The reported model ${node.hwModel} ${matches.length ? 'fits more than one catalog node' : 'is not in the catalog'}` : 'No hardware model was reported'}. TX power of ${s.txPowerDbm} dBm, RX sensitivity of ${s.rxSensitivityDbm} dBm and the antenna are assumed.`);
@@ -657,15 +661,27 @@ function addNodeAsSite(node) {
   changed({ panel: true });
   refreshGroundElevations();
   if (node.approximate) toast(`${s.name}: this position is approximate. Confirm the real spot before you rely on results.`, 'error');
+  await ready; // the stock antenna
+  return s;
+}
+
+/** Coverage from a node on the map: add it as a site if needed, load terrain and run. */
+async function coverFromNode(node) {
+  if (await needsLogin('Coverage')) return;
+  const name = node.name ?? node.id;
+  const s = state.project.sites.find((x) => x.lat === node.lat && x.lon === node.lon && x.name === name) ?? await addNodeAsSite(node);
+  if (!s) return;
+  const c = state.project.coverage;
+  c.siteId = s.id;
+  c.frequencyMhz = state.nodeCatalog?.presets.find((x) => x.id === s.modemPresetId)?.defaultFreqMhz ?? c.frequencyMhz;
+  switchTab('coverage');
+  changed({ panel: true });
+  if (await fetchData()) await runCoverage();
 }
 
 function renderNodeList(box, s) {
-  const groups = searchNodes(state.nodeCatalog, state.nodePicker.query);
   const el = $('#node-list', box);
-  el.innerHTML = groups.map(([maker, nodes]) => `<h5>${esc(maker)}</h5>${nodes.map((n) => `
-    <button data-node="${esc(n.id)}" class="${n.id === s.nodeId ? 'selected' : ''}">${esc(n.name)}${n.discontinued ? ' <span class="badge">discontinued</span>' : ''}
-    <div class="sub">${esc(n.chip ?? 'chip not verified')} · ${n.txPowerDbm == null ? 'TX power not verified' : `${esc(n.txPowerDbm)} dBm`}</div></button>`).join('')}`).join('')
-    || '<p class="note">No node matches that search.</p>';
+  el.innerHTML = nodeListHtml(state.nodeCatalog, state.nodePicker.query, s.nodeId);
   $$('[data-node]', el).forEach((b) => b.addEventListener('click', () => pickNode(s, state.nodeCatalog.nodes.find((n) => n.id === b.dataset.node))));
 }
 
@@ -729,7 +745,7 @@ async function pickNode(s, node) {
   if (note.antennaId) s.antennaId = note.antennaId;
   notes.push(note);
   invalidateLinks(s.id);
-  changed({ panel: state.tab === 'sites' });
+  changed({ panel: ['sites', 'planner'].includes(state.tab) });
 }
 
 let omniGains = null;
@@ -1402,6 +1418,9 @@ async function initWeb(cfg) {
     defaultFrequency: defaultFrequency(cfg),
     project: () => state.project,
     presets: () => state.nodeCatalog?.presets || [],
+    devices: () => state.nodeCatalog,
+    pickDevice: (id, node) => pickNode(site(id), node),
+    deviceNotes: (id) => state.nodeNotes[id] || [],
     blocked: blockedByProblems,
     needsLogin,
     failed,
@@ -1437,7 +1456,7 @@ async function init() {
   const pts = [...state.project.area, ...state.project.sites.map((s) => [s.lon, s.lat])];
   if (pts.length) mapView.fitTo(pts);
   if (webConfig()) {
-    initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite });
+    initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite, cover: coverFromNode });
     window.addEventListener('hashchange', openSharedProject);
     openSharedProject();
   }

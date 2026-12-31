@@ -146,12 +146,12 @@ canvas.polar { width: 100%; aspect-ratio: 2 / 1; display: block; background: var
 #problems ul { margin: 6px 0; padding-left: 18px; }
 #problems li { overflow-wrap: anywhere; }
 .over, p.note.over { color: var(--bad); }
-#node-search { width: 100%; margin-bottom: 6px; }
-#node-list { max-height: 260px; overflow-y: auto; }
-#node-list h5 { margin: 8px 0 4px; font-size: 11.5px; color: var(--muted); }
-#node-list button { display: block; width: 100%; text-align: left; white-space: normal; margin-bottom: 4px; background: var(--bg); }
-#node-list button.selected { border-color: var(--accent); }
-#node-list .sub { color: var(--muted); font-size: 11.5px; }
+.node-search { width: 100%; margin-bottom: 6px; }
+.node-list { max-height: 260px; overflow-y: auto; }
+.node-list h5 { margin: 8px 0 4px; font-size: 11.5px; color: var(--muted); }
+.node-list button { display: block; width: 100%; text-align: left; white-space: normal; margin-bottom: 4px; background: var(--bg); }
+.node-list button.selected { border-color: var(--accent); }
+.node-list .sub { color: var(--muted); font-size: 11.5px; }
 .node-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .unverified, p.note.unverified { color: var(--warn); }
 ul.sources { margin: 4px 0 8px; padding-left: 18px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -210,3 +210,6 @@ dialog.box img { height: 30px; margin-bottom: 14px; }
 dialog.box p { line-height: 1.45; }
 dialog.box input[type=text] { width: 100%; }
 #share-box { width: 480px; }
+.plan-device { margin: 4px 0 10px; }
+.plan-device .node-search { margin-top: 6px; }
+table.plan .sub { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
