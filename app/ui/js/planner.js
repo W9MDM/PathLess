@@ -90,7 +90,7 @@ const lineSample = ({ color, width, dash }) => `<svg width="34" height="10" aria
 // --------------------------------------------------------------- planner ---
 /**
  * `ctx` is what the planner needs from the app: cfg, project(), presets(),
- * call, busy, unbusy, toast, blocked(), bind, row, num, opts, keepInRange,
+ * call, busy, unbusy, toast, blocked(), needsLogin(), failed(), bind, row, num, opts, keepInRange,
  * defaultFrequency, mapView, open() to show the tab and afterRun().
  */
 export function createPlanner(ctx) {
@@ -170,6 +170,8 @@ export function createPlanner(ctx) {
     if (reach && !networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
     if (!reach && (chosen.length < 2 || chosen.length > MAX_MESH_SITES)) { ctx.toast(`Choose from 2 to ${MAX_MESH_SITES} sites.`, 'error'); return; }
 
+    if (await ctx.needsLogin('The planner')) return;
+
     const siteIds = chosen.map((s) => s.id);
     const used = structuredClone({ ...form, preset: p, networks });
     const request = reach
@@ -192,7 +194,7 @@ export function createPlanner(ctx) {
       ctx.mapView.fitTo([...points, ...chosen.map((s) => [s.lon, s.lat])]);
       ctx.toast('Planner run finished', 'ok');
     } catch (e) {
-      ctx.toast(`Planner failed: ${e.message}`, 'error');
+      ctx.failed('Planner failed', e, 'The planner');
     } finally {
       ctx.unbusy();
       ctx.afterRun();

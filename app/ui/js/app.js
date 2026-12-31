@@ -1,5 +1,5 @@
 import {
-  call, listen, hasBackend, connect, webConfig, openFileDialog, saveFileDialog, pickTextFile, downloadText,
+  call, listen, hasBackend, connect, webConfig, refreshAuth, openFileDialog, saveFileDialog, pickTextFile, downloadText,
 } from './api.js';
 import { MapView, BASEMAPS } from './map.js';
 import { ProfileChart, drawPolar } from './charts.js';
@@ -16,6 +16,7 @@ import { esc, fmt } from './html.js';
 import { NETWORKS, initNodeLayers, matchHardware } from './layers.js';
 import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
 import { createPlanner } from './planner.js';
+import { createLogin } from './login.js';
 
 // ---------------------------------------------------------------- state ----
 const AUTOSAVE_KEY = 'pathless.autosave';
@@ -50,7 +51,7 @@ function loadAutosave() {
   } catch { return null; }
 }
 function autosave() {
-  try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(state.project)); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(state.project)); return true; } catch { return false; /* storage unavailable */ }
 }
 function migrate(p) {
   const base = newProject();
@@ -70,6 +71,7 @@ function changed({ map = true, panel = false } = {}) {
 }
 
 let planner = null; // web mode only
+let login = null; // web mode only
 
 // --------------------------------------------------------------- helpers ---
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -147,6 +149,14 @@ function blockedByProblems() {
   if (!cfg || !projectProblems(state.project, cfg).length) return false;
   toast('Fix the settings listed at the top of the sidebar first.', 'error');
   return true;
+}
+
+/** Web mode: true, with a prompt, when the server wants a login before `what`. */
+const needsLogin = async (what) => !!login && login.needed(what);
+
+/** Report a failed request, as a login prompt when that is what was missing. */
+function failed(prefix, e, what) {
+  if (!login?.refused(e, what)) toast(`${prefix}: ${e.message}`, 'error');
 }
 
 /** Web mode: keep an edited value inside [min, max], and say so when it was changed. */
@@ -466,11 +476,11 @@ async function planData() {
   try {
     state.plan = await call('plan_data', { project: state.project });
     renderPanel();
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) { if (!login?.refused(e, 'The terrain check')) toast(e.message, 'error'); }
 }
 
 async function fetchData() {
-  if (!requireArea() || blockedByProblems()) return;
+  if (!requireArea() || blockedByProblems() || await needsLogin('Fetching terrain')) return;
   busy('Fetching terrain & clutter');
   try {
     state.dataStatus = await call('fetch_data', { project: state.project });
@@ -480,7 +490,7 @@ async function fetchData() {
     renderMap();
     await refreshGroundElevations();
   } catch (e) {
-    toast(`Data fetch failed: ${e.message}`, 'error');
+    failed('Data fetch failed', e, 'Fetching terrain');
   } finally {
     unbusy();
     if (state.tab === 'project') renderPanel();
@@ -625,7 +635,7 @@ function addNodeAsSite(node) {
   const s = newWebSite(node.lat, node.lon, state.project.sites.length);
   s.name = node.name ?? (node.id || s.name);
   s.positionApproximate = node.approximate;
-  s.antennaId = state.catalog.find((a) => a.category === 'Omni')?.id || null;
+  s.antennaId = state.catalog.find((a) => a.id === 'omni-900-2dbi')?.id || null;
   const presets = (cat?.presets || []).filter((p) => String(p.ecosystem).toLowerCase() === node.network);
   const preset = presets.find((p) => p.id === state.lastPresetId) || presets.find((p) => p.defaultFreqMhz === defaultFrequency(webConfig())) || presets[0];
   s.modemPresetId = preset?.id ?? null;
@@ -793,7 +803,7 @@ function renderLinksPanel(panel) {
   $('#add-link', panel).addEventListener('click', () => setMode('addLink'));
   $('#analyze-all', panel)?.addEventListener('click', async () => {
     if (blockedByProblems()) return;
-    for (const x of p.links) await analyzeLink(x.id, false);
+    for (const x of p.links) if (await analyzeLink(x.id, false) === false) break;
     renderPanel();
   });
   if (!l) return;
@@ -811,8 +821,10 @@ function renderLinksPanel(panel) {
   });
 }
 
+/** Returns false when a login is needed first. */
 async function analyzeLink(id, open) {
   if (blockedByProblems()) return;
+  if (await needsLogin('Link analysis')) return false;
   if (!state.dataStatus) { toast('Fetch terrain data first (Project tab).', 'error'); return; }
   try {
     const r = await call('analyze_link', { project: state.project, linkId: id });
@@ -823,7 +835,10 @@ async function analyzeLink(id, open) {
     renderMap();
     if (state.tab === 'links') renderPanel();
     if (open) openDrawer(r);
-  } catch (e) { toast(`${link(id)?.name}: ${e.message}`, 'error'); }
+  } catch (e) {
+    failed(link(id)?.name, e, 'Link analysis');
+    if (e.loginRequired) return false;
+  }
 }
 
 // --------------------------------------------------------------- drawer ----
@@ -1000,7 +1015,7 @@ function legendFor(output) {
 }
 
 async function runCoverage() {
-  if (blockedByProblems()) return;
+  if (blockedByProblems() || await needsLogin('Coverage')) return;
   if (!state.dataStatus) { toast('Fetch terrain data first (Project tab).', 'error'); return; }
   busy('Computing coverage');
   try {
@@ -1011,7 +1026,7 @@ async function runCoverage() {
     renderLegend();
     toast(`Coverage done in ${(r.computeMs / 1000).toFixed(1)} s`, 'ok');
   } catch (e) {
-    toast(`Coverage failed: ${e.message}`, 'error');
+    failed('Coverage failed', e, 'Coverage');
   } finally {
     unbusy();
     if (state.tab === 'coverage') renderPanel();
@@ -1099,6 +1114,7 @@ async function importAntenna() {
   try {
     let args;
     if (webConfig()) {
+      if (await needsLogin('Importing an antenna')) return;
       const file = await pickTextFile('.msi,.pln,.txt,.ant', 1_000_000);
       if (!file) return;
       args = { fileName: file.name, text: file.text };
@@ -1112,7 +1128,7 @@ async function importAntenna() {
     state.antennaPreview.id = spec.id;
     toast(`Imported ${spec.name}`, 'ok');
     renderPanel();
-  } catch (e) { toast(`Import failed: ${e.message}`, 'error'); }
+  } catch (e) { failed('Import failed', e, 'Importing an antenna'); }
 }
 
 async function loadCatalog() {
@@ -1244,9 +1260,35 @@ function initChrome() {
   });
 }
 
+/** Set up login. False when the sign-in screen is up and nothing else should start. */
+function initLogin(cfg) {
+  let started = false;
+  login = createLogin({
+    auth: () => cfg.auth,
+    refresh: refreshAuth,
+    logout: () => call('logout'),
+    toast,
+    header: $('#account'),
+    autosaved: autosave,
+    work: () => (started ? { project: state.project, tab: state.tab } : null),
+  });
+  listen('login-required', login.ended);
+  login.renderHeader();
+  started = !login.screen();
+  return started;
+}
+
+/** The project carried through a login, or null. */
+function keptProject(kept, cfg) {
+  try { return cleanProject(kept.project, cfg).project; } catch { return null; }
+}
+
 async function initWeb(cfg) {
   document.body.classList.add('web');
-  state.project = loadAutosave() || newWebProject(cfg);
+  const kept = login.takeKept();
+  state.project = keptProject(kept, cfg) || loadAutosave() || newWebProject(cfg);
+  if ($(`#tabs [data-tab="${CSS.escape(String(kept.tab))}"]`)) state.tab = kept.tab;
+  login.showOutcome();
   state.antennaPreview.freq = defaultFrequency(cfg);
   const note = $('#web-note');
   const region = serviceRegion(cfg);
@@ -1264,6 +1306,8 @@ async function initWeb(cfg) {
     project: () => state.project,
     presets: () => state.nodeCatalog?.presets || [],
     blocked: blockedByProblems,
+    needsLogin,
+    failed,
     open: () => switchTab('planner'),
     afterRun: async () => {
       if (state.tab === 'planner') renderPanel();
@@ -1275,7 +1319,10 @@ async function initWeb(cfg) {
 
 async function init() {
   await connect();
-  if (webConfig()) await initWeb(webConfig());
+  if (webConfig()) {
+    if (!initLogin(webConfig())) return;
+    await initWeb(webConfig());
+  }
   initChrome();
   await loadCatalog();
   if (hasBackend()) {
@@ -1283,7 +1330,7 @@ async function init() {
   } else {
     toast('Running without the PathLess backend — UI preview only.', 'error');
   }
-  renderPanel();
+  if (webConfig()) switchTab(state.tab); else renderPanel();
   refreshGroundElevations();
   await mapView.ready;
   renderMap();

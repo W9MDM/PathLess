@@ -28,6 +28,11 @@ export function hasBackend() {
   return desktop || !!config;
 }
 
+/** Read web_config.auth again, for a login made or lost since the page opened. */
+export async function refreshAuth() {
+  config.auth = (await post('web_config', {})).auth;
+}
+
 /** Look for a PathLess web server on this origin. Does nothing in the desktop app. */
 export async function connect() {
   if (desktop || !/^https?:$/.test(location.protocol)) return;
@@ -80,6 +85,7 @@ async function request(url, init) {
   } catch {
     throw Object.assign(new Error('The PathLess server could not be reached'), { retryable: true });
   }
+  if (res.status === 204) return { status: 204, body: null };
   let body;
   try {
     body = await res.json();
@@ -89,7 +95,9 @@ async function request(url, init) {
   }
   if (!res.ok) {
     const msg = typeof body?.error === 'string' && body.error ? body.error : `The server returned an error (${res.status})`;
-    throw Object.assign(new Error(msg), { status: res.status, retryable: res.status === 429 || (res.status >= 500 && res.status !== 501) });
+    const loginRequired = res.status === 401 && body?.loginRequired === true;
+    if (loginRequired) emit('login-required');
+    throw Object.assign(new Error(msg), { status: res.status, loginRequired, retryable: res.status === 429 || (res.status >= 500 && res.status !== 501) });
   }
   return { status: res.status, body };
 }
@@ -103,9 +111,10 @@ async function post(cmd, args) {
   return status === 202 ? waitForJob(body.jobId) : body;
 }
 
-function emitProgress(p) {
-  for (const h of listeners.get('progress') || []) h(p);
+function emit(event, payload) {
+  for (const h of listeners.get(event) || []) h(payload);
 }
+const emitProgress = (p) => emit('progress', p);
 
 async function waitForJob(id) {
   let delay = POLL_MIN_MS;
