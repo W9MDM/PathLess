@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.5
+
+Real node specs and more realistic predictions.
+
+- Node catalog: 136 Meshtastic and MeshCore devices with transmit power, chip,
+  band and antenna details, each with its sources. A value that could not be
+  confirmed is shown as unknown (50 devices have no confirmed transmit power).
+- Land cover no longer counts as solid ground at 3 GHz and below. Low antennas
+  near houses and trees get the ITU-R P.2108 end loss, and woodland along the
+  path gets the P.833 loss. **Existing projects show less loss than before.**
+  `"clutterModel": "solid"` under `env` in a project file restores the old
+  numbers in the desktop app.
+- `deploy/`: scripts to install the web server on a Debian VM and send releases
+  to it, with a health check and rollback.
+
+Known limits: buildings between the two ends add no loss, so paths of 5 to 10 km
+across towns can read about 6 to 7 dB too good. The new method was compared with
+published curves, not with field measurements.
+
 ## 0.1.4
 
 PathLess now runs in a browser. The desktop app keeps working as before.
