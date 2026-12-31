@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.11
+
+For the web version. The desktop app is unchanged.
+
+- My saved plans, on the Project tab: people who are logged in with Discord can
+  keep plans on the server and open them in any browser. Other visitors cannot
+  see them. A plan that was changed in another tab is never overwritten.
+- The admin page sets how many plans a person can keep and how large one can be,
+  and shows how much is stored.
+
+Known limit: imported antenna files are not saved with a plan.
+
 ## 0.1.10
 
 For the web version. The desktop app is unchanged.
