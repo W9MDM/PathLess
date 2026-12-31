@@ -48,13 +48,13 @@ async fn me(State(f): State<Arc<Fake>>, headers: HeaderMap) -> Response {
     Json(json!({"id": id, "username": "handle", "global_name": name, "email": "never@example.org"})).into_response()
 }
 
-struct Site {
-    s: Server,
+pub(super) struct Site {
+    pub(super) s: Server,
     fake: Arc<Fake>,
 }
 
 impl Site {
-    async fn new() -> Site {
+    pub(super) async fn new() -> Site {
         let fake = Arc::new(Fake::default());
         *fake.user.lock().unwrap() = ("111".into(), "Ann".into());
         let app = Router::new().route("/token", post(token)).route("/me", get(me)).with_state(fake.clone());
@@ -91,11 +91,17 @@ impl Site {
         self.s.get(&format!("/auth/discord/callback?code=code-{state}&state={state}"), cookie).await
     }
 
-    async fn log_in(&self, cookie: &str) -> String {
+    pub(super) async fn log_in(&self, cookie: &str) -> String {
         let (state, cookie) = self.start(cookie, "/").await;
         let r = self.come_back(&state, &cookie).await;
         assert_eq!(location(&r), "/");
         r.cookie()
+    }
+
+    /// Log in from a new browser as someone else.
+    pub(super) async fn log_in_as(&self, id: &str, name: &str) -> String {
+        *self.fake.user.lock().unwrap() = (id.into(), name.into());
+        self.log_in("").await
     }
 
     async fn auth(&self, cookie: &str) -> Value {
@@ -107,7 +113,7 @@ fn location(r: &Reply) -> &str {
     r.headers[header::LOCATION].to_str().unwrap()
 }
 
-fn needs_login(r: &Reply) -> bool {
+pub(super) fn needs_login(r: &Reply) -> bool {
     r.status == StatusCode::UNAUTHORIZED && r.body["loginRequired"] == true && !r.error().is_empty()
 }
 

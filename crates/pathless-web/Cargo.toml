@@ -11,7 +11,9 @@ pathless-engine = { path = "../pathless-engine" }
 pathless-rf = { path = "../pathless-rf" }
 pathless-data = { path = "../pathless-data" }
 serde.workspace = true
-serde_json.workspace = true
+# Without this a coordinate read and written again can change in its last digit,
+# and saved plans have to come back exactly as they were sent.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 anyhow.workspace = true
 tokio.workspace = true
 tracing.workspace = true

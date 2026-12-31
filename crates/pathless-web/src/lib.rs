@@ -7,6 +7,7 @@ pub mod nodes;
 mod plan;
 pub mod prefetch;
 pub mod routes;
+pub mod saved;
 mod secrets;
 pub mod session;
 pub mod settings;

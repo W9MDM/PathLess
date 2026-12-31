@@ -5,7 +5,7 @@ import { esc } from './html.js';
 import { plainText } from './layers.js';
 
 const KEEP_KEY = 'pathless.login'; // sessionStorage: work carried through the trip to Discord
-const STORED = 'This site stores your Discord ID, display name and login times. It does not store your email.';
+const STORED = 'This site stores your Discord ID, display name and login times, and the plans you choose to save here. It does not store your email.';
 const MESSAGES = {
   failed: 'Discord sign-in did not finish. Please try again.',
   blocked: 'That Discord account cannot be used on this site.',
@@ -24,7 +24,8 @@ function dropKept() {
 /**
  * `ctx` is what login needs from the app: auth() for the current web_config.auth, refresh() to
  * read it again, logout(), toast, header (an element), autosaved() to save the project and say
- * whether that worked, and work() for { project, tab }, or null before a project is open.
+ * whether that worked, work() for { project, tab }, or null before a project is open, and
+ * userChanged(), called after someone signed in or out.
  */
 export function createLogin(ctx) {
   const auth = () => (ctx.auth()?.discord === true ? ctx.auth() : null);
@@ -90,14 +91,17 @@ export function createLogin(ctx) {
     all: '', compute: 'The map, the node layers and editing work without signing in.',
   }[auth()?.loginRequired] ?? 'Signing in is optional here.');
 
+  const signIn = () => show('Sign in', [openParts(), 'Your project stays in this browser while you sign in.']);
+
   function renderHeader() {
+    ctx.userChanged();
     ctx.header.classList.toggle('hidden', !auth());
     if (!auth()) return;
     const name = plainText(user()?.name, 60) || 'Signed in';
     ctx.header.innerHTML = user()
       ? `<span class="who" title="Signed in with Discord as ${esc(name)}">${esc(name)}</span><button data-out>Sign out</button>`
       : '<button data-in>Sign in with Discord</button>';
-    ctx.header.querySelector('[data-in]')?.addEventListener('click', () => show('Sign in', [openParts(), 'Your project stays in this browser while you sign in.']));
+    ctx.header.querySelector('[data-in]')?.addEventListener('click', signIn);
     ctx.header.querySelector('[data-out]')?.addEventListener('click', signOut);
   }
 
@@ -157,7 +161,7 @@ export function createLogin(ctx) {
   }
 
   return {
-    renderHeader, screen, needed, refused, ended,
+    renderHeader, screen, needed, refused, ended, signIn,
     /** The work kept from before the login, once. */
     takeKept: () => { const k = readKept(); dropKept(); return k; },
     showOutcome: () => { if (message) ctx.toast(message, 'error'); },

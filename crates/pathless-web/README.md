@@ -13,7 +13,8 @@ pathless-web serve --data-dir /var/lib/pathless --ui-dir /opt/pathless/ui --list
 
 `--ui-dir` is a copy of `app/ui`. The data folder holds:
 
-- `pathless.db`: settings, admin password hash, Discord users, known nodes, audit log
+- `pathless.db`: settings, admin password hash, Discord users and their saved plans,
+  known nodes, audit log
 - `pathless.key`: encrypts the stored Discord secret; back it up apart from the database
 - `cache/`: terrain tiles
 
@@ -52,9 +53,40 @@ whether they are blocked. It asks for no email and keeps no Discord tokens. Logi
 end after a set idle time or age, on logout, when the user is blocked, and when the
 server restarts.
 
+It also keeps the plans a visitor chooses to save (see below), and nothing else about
+their projects. Autosaved work and share links are never sent to the server to be kept.
+
 `GET /auth/discord/login?return=<path>` starts a login and `POST /api/logout` ends
 one. A failed login returns with `?login=failed` or `?login=blocked`. A refused call
 is a 401 with `"loginRequired": true`.
+
+## Saved plans
+
+A visitor who is logged in with Discord can keep plans on the server, from the Project
+tab. This works whatever the login policy is, and is off while Discord login is not
+set up. For each plan the server stores the project as the page sent it (names, exact
+site positions and all settings), its size, a revision number, when it last changed
+and the owner's Discord ID.
+
+- Only the owner's login can list, open, change or delete a plan. Another user's plan
+  answers exactly like one that does not exist.
+- The admin page shows how many plans there are and their size, for each user and in
+  all, and never their names or contents. Plans are not encrypted, so whoever can read
+  `pathless.db` or a backup of it can read them.
+- "Delete all my plans" removes all of a visitor's plans at once. Deleted plans are
+  overwritten in the database, but stay in backups made before.
+- Blocking a user keeps their plans and denies access to them until they are unblocked.
+- Imported antenna patterns are not part of a plan. The page says which sites need theirs
+  imported again.
+
+The most plans per user and the largest plan are settings. Lowering them removes
+nothing: plans already there can still be opened and deleted.
+
+`list_plans`, `save_plan`, `open_plan`, `rename_plan`, `delete_plan` and
+`delete_all_plans` are ordinary API commands. `save_plan` takes `project`, and `id` with
+`revision` to replace a plan; without them it adds one. Saving, renaming or deleting with
+a revision that is no longer the latest changes nothing and is a 409 whose `conflict`
+describes the plan as it is now.
 
 ## Known mesh nodes
 

@@ -28,6 +28,7 @@ use crate::discord;
 use crate::jobs::{self, Kind, Refused};
 use crate::nodes;
 use crate::plan;
+use crate::saved;
 use crate::session::{Held, Session};
 use crate::settings::LoginRequired;
 use crate::state::AppState;
@@ -51,14 +52,15 @@ const UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'u
 pub struct ApiError {
     status: StatusCode,
     message: String,
-    login_required: bool,
+    /// One more field of the answer, for the page to act on.
+    extra: Option<(&'static str, Value)>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        ApiError { status, message: message.into(), login_required: false }
+        ApiError { status, message: message.into(), extra: None }
     }
 
     pub fn bad(message: impl Into<String>) -> Self {
@@ -67,15 +69,19 @@ impl ApiError {
 
     /// The flag lets the UI offer the login instead of only showing the text.
     pub fn login_required() -> Self {
-        ApiError { login_required: true, ..ApiError::new(StatusCode::UNAUTHORIZED, "Log in with Discord to do this") }
+        ApiError::new(StatusCode::UNAUTHORIZED, "Log in with Discord to do this").with("loginRequired", json!(true))
+    }
+
+    pub fn with(self, key: &'static str, value: Value) -> Self {
+        ApiError { extra: Some((key, value)), ..self }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut body = json!({ "error": self.message });
-        if self.login_required {
-            body["loginRequired"] = json!(true);
+        if let Some((key, value)) = self.extra {
+            body[key] = value;
         }
         (self.status, Json(body)).into_response()
     }
@@ -223,6 +229,8 @@ async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Respo
             "maxSites": s.max_sites,
             "maxLinks": s.max_links,
             "demResolutions": s.dem_resolutions,
+            "maxPlansPerUser": s.max_plans_per_user,
+            "maxPlanKb": s.max_plan_kb,
         },
     });
     Ok((set, Json(body)).into_response())
@@ -524,6 +532,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/web_config", post(web_config))
         .route("/logout", post(discord::logout))
+        // These check the login themselves, whatever the policy is.
+        .route("/list_plans", post(saved::list))
+        .route("/save_plan", post(saved::save))
+        .route("/open_plan", post(saved::open))
+        .route("/rename_plan", post(saved::rename))
+        .route("/delete_plan", post(saved::delete))
+        .route("/delete_all_plans", post(saved::delete_all))
         .route("/cache_info", post(cache_info))
         .route("/clear_cache", post(clear_cache))
         .route("/admin/status", post(admin::status))

@@ -104,6 +104,8 @@ pub struct Settings {
     pub max_polygon_points: usize,
     pub max_legend_entries: usize,
     pub max_antennas_per_session: usize,
+    pub max_plans_per_user: usize,
+    pub max_plan_kb: u64,
     pub max_memory_mb: u64,
     pub max_cache_mb: u64,
     pub max_sessions: usize,
@@ -147,6 +149,8 @@ impl Default for Settings {
             max_polygon_points: 500,
             max_legend_entries: 16,
             max_antennas_per_session: 10,
+            max_plans_per_user: 50,
+            max_plan_kb: 256,
             max_memory_mb: 2_048,
             max_cache_mb: 20_480,
             max_sessions: 500,
@@ -186,6 +190,9 @@ pub const FIELDS: &[Field] = &[
     field("maxPolygonPoints", "Study area corners", 3.0, 5_000.0),
     field("maxLegendEntries", "Legend entries", 1.0, 64.0),
     field("maxAntennasPerSession", "Imported antennas per visitor", 0.0, 100.0),
+    field("maxPlansPerUser", "Saved plans per Discord user (0 stops new ones)", 0.0, 1_000.0),
+    // A request body is at most 1 MiB, and the plan is only part of it.
+    field("maxPlanKb", "Largest saved plan (KB)", 1.0, 900.0),
     field("maxMemoryMb", "Memory for all loaded terrain and coverage (MB)", 64.0, 1_000_000.0),
     field("maxCacheMb", "Terrain tile cache on disk (MB)", 100.0, 10_000_000.0),
     field("maxSessions", "Visitor sessions", 1.0, 100_000.0),
@@ -258,6 +265,9 @@ pub struct User {
     pub first_login: String,
     pub last_login: String,
     pub blocked: bool,
+    /// Saved plans: only how many and their size.
+    pub plans: u64,
+    pub plan_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -315,6 +325,7 @@ impl Store {
              );",
         )?;
         conn.execute_batch(crate::nodes::SCHEMA)?;
+        conn.execute_batch(crate::saved::SCHEMA)?;
         let settings = Self::load(&conn)?;
         let sealed: Option<Vec<u8>> = conn
             .query_row("SELECT value FROM secrets WHERE key = ?1", params![DISCORD_SECRET], |r| r.get(0))
@@ -389,8 +400,10 @@ impl Store {
     pub fn users(&self, search: &str, n: usize) -> anyhow::Result<(Vec<User>, u64)> {
         let conn = lock(&self.conn);
         let mut q = conn.prepare(
-            "SELECT id, name, first_login, last_login, blocked FROM users
-             WHERE ?1 = '' OR id = ?1 OR instr(lower(name), lower(?1)) > 0
+            "SELECT id, name, first_login, last_login, blocked,
+                 (SELECT count(*) FROM plans WHERE user_id = users.id),
+                 (SELECT coalesce(sum(bytes), 0) FROM plans WHERE user_id = users.id)
+             FROM users WHERE ?1 = '' OR id = ?1 OR instr(lower(name), lower(?1)) > 0
              ORDER BY last_login DESC, id LIMIT ?2",
         )?;
         let rows = q.query_map(params![search, n as i64], |r| {
@@ -400,6 +413,8 @@ impl Store {
                 first_login: r.get(2)?,
                 last_login: r.get(3)?,
                 blocked: r.get(4)?,
+                plans: r.get::<_, i64>(5)? as u64,
+                plan_bytes: r.get::<_, i64>(6)? as u64,
             })
         })?;
         let total = conn.query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))?;

@@ -1,6 +1,7 @@
 //! Operator login and the settings page.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,13 +39,13 @@ struct AdminSession {
     last_active: Instant,
 }
 
-/// Counts tries per address and overall in a fixed window.
-pub(crate) struct Throttle {
-    per_address: u32,
+/// Counts tries per address (or other key) and overall in a fixed window.
+pub(crate) struct Throttle<K = IpAddr> {
+    per_key: u32,
     overall: u32,
     window: Option<Instant>,
     total: u32,
-    by_address: HashMap<IpAddr, u32>,
+    by_key: HashMap<K, u32>,
 }
 
 pub struct AdminAuth {
@@ -59,27 +60,27 @@ impl Default for AdminAuth {
     }
 }
 
-impl Throttle {
-    pub fn new(per_address: u32, overall: u32) -> Self {
-        Throttle { per_address, overall, window: None, total: 0, by_address: HashMap::new() }
+impl<K: Eq + Hash> Throttle<K> {
+    pub fn new(per_key: u32, overall: u32) -> Self {
+        Throttle { per_key, overall, window: None, total: 0, by_key: HashMap::new() }
     }
 
     /// Called before the try is checked, so parallel guesses count too.
-    pub fn admit(&mut self, ip: IpAddr) -> bool {
+    pub fn admit(&mut self, key: K) -> bool {
         if self.window.is_none_or(|w| w.elapsed() >= THROTTLE_WINDOW) {
-            *self = Throttle { window: Some(Instant::now()), ..Throttle::new(self.per_address, self.overall) };
+            *self = Throttle { window: Some(Instant::now()), ..Throttle::new(self.per_key, self.overall) };
         }
-        let tries = self.by_address.get(&ip).copied().unwrap_or(0);
-        if tries >= self.per_address || self.total >= self.overall {
+        let tries = self.by_key.get(&key).copied().unwrap_or(0);
+        if tries >= self.per_key || self.total >= self.overall {
             return false;
         }
-        self.by_address.insert(ip, tries + 1);
+        self.by_key.insert(key, tries + 1);
         self.total += 1;
         true
     }
 
-    pub fn forgive(&mut self, ip: IpAddr) {
-        let tries = self.by_address.remove(&ip).unwrap_or(0);
+    pub fn forgive(&mut self, key: K) {
+        let tries = self.by_key.remove(&key).unwrap_or(0);
         self.total = self.total.saturating_sub(tries);
     }
 }
@@ -202,6 +203,7 @@ pub async fn overview(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         "discord": discord_view(&state),
         "nodeFeeds": nodes::admin_view(&state).map_err(internal)?,
         "audit": state.store.recent_audit(50).map_err(internal)?,
+        "savedPlans": state.store.plan_totals().map_err(internal)?,
         "sessions": state.sessions.len(),
         "memoryBytes": state.memory.used(),
         "version": env!("CARGO_PKG_VERSION"),

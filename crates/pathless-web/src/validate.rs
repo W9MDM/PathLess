@@ -10,7 +10,7 @@ use crate::settings::Settings;
 pub const FREQ_MIN_MHZ: f64 = 902.0;
 pub const FREQ_MAX_MHZ: f64 = 928.0;
 
-const MAX_NAME_CHARS: usize = 200;
+pub(crate) const MAX_NAME_CHARS: usize = 200;
 const MAX_SHORT_CHARS: usize = 64;
 /// Longitude spacing collapses near the poles, and there is no terrain data there.
 const MAX_ABS_LAT: f64 = 85.0;
