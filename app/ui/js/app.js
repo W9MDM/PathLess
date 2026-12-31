@@ -15,6 +15,7 @@ import { bandCatalog, nodeListHtml, presetsFor, sensitivityFor, safeSources, clo
 import { esc, fmt } from './html.js';
 import { renderCoax, withCoax } from './coax.js';
 import { NETWORKS, initNodeLayers, matchHardware, plainText } from './layers.js';
+import { initTowers } from './towers.js';
 import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
 import { createPlanner } from './planner.js';
 import { createLogin } from './login.js';
@@ -704,6 +705,24 @@ async function coverFromNode(node) {
   switchTab('coverage');
   changed({ panel: true });
   if (await fetchData()) await runCoverage();
+}
+
+/** A site on a registered tower, at the height the user confirmed in the popup. */
+function addTowerAsSite(tower, heightM) {
+  if (!allowPoint({ lat: tower.lat, lng: tower.lon }) || siteLimitReached()) return;
+  const s = newWebSite(tower.lat, tower.lon, state.project.sites.length);
+  s.name = `Tower ${tower.registration}`;
+  s.antennaHeightM = heightM;
+  s.antennaId = state.catalog.find((a) => a.id === 'omni-900-2dbi')?.id || null;
+  state.project.sites.push(s);
+  state.selectedSite = s.id;
+  state.nodeNotes[s.id] = [
+    { ok: false, text: 'Being registered with the FCC does not mean the owner allows a node here. Ask the owner first.' },
+    { ok: false, text: `You confirmed an antenna height of ${heightM} m. A long run up a tower loses signal, so set the coax type and length.` },
+  ];
+  switchTab('sites');
+  changed({ panel: true });
+  refreshGroundElevations();
 }
 
 function renderNodeList(box, s) {
@@ -1559,7 +1578,8 @@ async function init() {
   const pts = [...state.project.area, ...state.project.sites.map((s) => [s.lon, s.lat])];
   if (pts.length) mapView.fitTo(pts);
   if (webConfig()) {
-    initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite, cover: coverFromNode });
+    initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite, cover: coverFromNode })
+      .finally(() => { if (webConfig().towers) initTowers({ mapView, box: $('#tower-layer'), call, idle: () => state.mode === 'none', addAsSite: addTowerAsSite }); });
     window.addEventListener('hashchange', openSharedProject);
     openSharedProject();
   }

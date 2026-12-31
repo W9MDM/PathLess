@@ -100,6 +100,23 @@ carries an error.
 `positionApproximate` is true when a node hides its exact position, when the feed
 says it is an estimate, or when the admin rounds all positions.
 
+## Registered towers
+
+`towers` returns the antenna structures in the region that are registered with the
+FCC and standing, as possible places for a node. Being listed does not mean the owner
+allows one. The server reads the FCC's weekly file
+(<https://data.fcc.gov/download/pub/uls/complete/r_tower.zip>, about 40 MB) once a
+week, and again when the region changes. If that fails, the earlier list stays and
+the reply carries an error; `/admin` shows the cause and the last update, and can
+switch the layer off, which also stops the downloads.
+
+Heights are metres above ground with everything on top. Structures that were only
+planned, or were dismantled or cancelled, are left out. `changeApproved` marks a
+standing structure with an approved change, whose height may be the planned one.
+Positions and heights are what the owner filed, and a few are wrong. Owner and
+contact details are never stored. Smaller structures often need no registration, so
+the list is not complete.
+
 ## Planning
 
 `plan_reach` checks one site against the known nodes near it, and `plan_mesh` checks
