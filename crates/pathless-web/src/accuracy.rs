@@ -715,7 +715,7 @@ mod tests {
         let px = 1.0 / 1200.0;
         let geo = GeoTransform { origin_lon: -87.35, origin_lat: 41.75, px_lon: px, px_lat: -px };
         let dem = Raster::filled(480, 480, geo, 200.0f32, None);
-        Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover: None }
+        Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover: None, surface: None }
     }
 
     #[test]

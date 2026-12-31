@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.15
+
+For the web version, except the link report.
+
+- Radios are now assumed to hear 5 dB more noise than a quiet receiver, which is
+  about what gateways in Northwest Indiana report. Results show fewer links and
+  less reach than before. The planner lets you change it; 0 gives the old result.
+- The extra noise now counts at every radio in all planner modes. Before, "Nodes
+  a site reaches" counted it only at your site, and the best-spot search and
+  "Show what my sites add" left it out.
+- The link report's LoRa result uses the same 5 dB.
+- New `check-accuracy` command compares predictions with measured links and
+  reports whether the readings can be trusted.
+
 ## 0.1.14
 
 - Works on phones: the map and the menu each get the whole screen, with a switch

@@ -16,7 +16,7 @@ import { esc, fmt } from './html.js';
 import { renderCoax, withCoax } from './coax.js';
 import { NETWORKS, initNodeLayers, matchHardware, plainText } from './layers.js';
 import { initTowers } from './towers.js';
-import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
+import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, TYPICAL_NOISE_RISE_DB } from './lora.js';
 import { createPlanner } from './planner.js';
 import { initPhone, isTouch, showView } from './phone.js';
 import { createLogin } from './login.js';
@@ -939,7 +939,8 @@ function loraReport(r) {
   if (a && b && (a.sf !== b.sf || a.bwKhz !== b.bwKhz)) {
     return `<h4>LoRa signal</h4><p class="note unverified">These sites use different modem presets (${esc(a.name)} and ${esc(b.name)}), so they cannot hear each other.</p>`;
   }
-  const ab = predictSignal(r.budgetAB.rxLevelDbm, p), ba = predictSignal(r.budgetBA.rxLevelDbm, p);
+  const noise = { noiseRiseDb: TYPICAL_NOISE_RISE_DB };
+  const ab = predictSignal(r.budgetAB.rxLevelDbm, p, noise), ba = predictSignal(r.budgetBA.rxLevelDbm, p, noise);
   if (!ab || !ba) return '';
   const words = { clear: '✓ Clear', marginal: '~ Marginal', noLink: '✕ No link' };
   const line = (k, f) => `<tr><td>${k}</td><td class="num">${f(ab)}</td><td class="num">${f(ba)}</td></tr>`;
@@ -951,7 +952,7 @@ function loraReport(r) {
       ${line('SNR margin', (s) => `${fmt(s.snrMarginDb)} dB`)}
       ${line('Result', (s) => words[classify(s.snrMarginDb)])}
     </table>
-    <p class="note">Assumes a ${NOISE_FIGURE_DB} dB noise figure and no extra noise at either site. Clear means 10 dB or more, a planning choice.${a && b ? '' : ' Only one site has a preset, so the other is assumed to match.'}</p>`;
+    <p class="note">Assumes a ${NOISE_FIGURE_DB} dB noise figure and ${TYPICAL_NOISE_RISE_DB} dB of extra noise at both sites, about what gateways in Northwest Indiana report. Clear means 10 dB or more, a planning choice.${a && b ? '' : ' Only one site has a preset, so the other is assumed to match.'}</p>`;
 }
 
 function openDrawer(r) {

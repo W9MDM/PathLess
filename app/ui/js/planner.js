@@ -6,7 +6,7 @@ import { esc, fmt } from './html.js';
 import { nodeListHtml } from './nodes.js';
 import { showView } from './phone.js';
 import { NETWORKS, AGE_CHOICES, plainText } from './layers.js';
-import { NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, CLEAR_MARGIN_DB, predictSignal } from './lora.js';
+import { NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, CLEAR_MARGIN_DB, TYPICAL_NOISE_RISE_DB, predictSignal } from './lora.js';
 
 const CLASSES = {
   clear: { label: 'Clear', mark: '✓', color: '#1a9850', width: 3.5, dash: null },
@@ -109,7 +109,7 @@ export function createPlanner(ctx) {
     presetId: null,
     frequencyMhz: null,
     maxDistanceKm: Math.min(50, maxKm),
-    siteNoiseRiseDb: 0,
+    noiseRiseDb: TYPICAL_NOISE_RISE_DB,
     networks: { meshcore: true, meshtastic: true },
     maxAgeDays: '7',
     antennaHeightM: 5,
@@ -142,7 +142,7 @@ export function createPlanner(ctx) {
   const device = (id) => ctx.devices()?.nodes.find((n) => n.id === id);
   const RANGES = {
     maxDistanceKm: [1, maxKm, Math.min(50, maxKm), 'km'],
-    siteNoiseRiseDb: [0, 60, 0, 'dB'],
+    noiseRiseDb: [0, 60, TYPICAL_NOISE_RISE_DB, 'dB'],
     antennaHeightM: [0, 500, 5, 'm'],
     antennaGainDbi: [-20, 40, 2, 'dBi'],
     txPowerDbm: [-20, 50, 22, 'dBm'],
@@ -224,6 +224,8 @@ export function createPlanner(ctx) {
     return project;
   }
 
+  const radioFor = (p) => ({ frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz, noiseRiseDb: form.noiseRiseDb });
+
   /** Where new nodes would fill the most gaps in the current view. */
   async function startSpots(p, networks) {
     if (!networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
@@ -232,7 +234,7 @@ export function createPlanner(ctx) {
     const project = projectForArea();
     const request = {
       ...knownNodes(networks), bbox: viewBox(), includeSites: form.includeSites,
-      radio: { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz },
+      radio: radioFor(p),
       newNode: { antennaHeightM: form.newHeightM, antennaGainDbi: form.newGainDbi - form.newLossDb, txPowerDbm: form.newTxPowerDbm },
       count: Number(form.spotCount), marginDb: form.marginDb, builtUpOnly: form.builtUpOnly, mustConnect: form.mustConnect,
     };
@@ -283,7 +285,7 @@ export function createPlanner(ctx) {
     const project = projectForArea();
     const request = { ...knownNodes(networks), bbox: viewBox(), includeSites: form.includeSites };
     if (form.direction !== 'hear') request.person = { direction: form.direction, txPowerDbm: form.myPowerDbm };
-    if (comparing()) request.compare = { siteIds: adding, marginDb: form.addMarginDb, radio: { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz } };
+    if (comparing()) request.compare = { siteIds: adding, marginDb: form.addMarginDb, radio: radioFor(p) };
     ctx.busy('Mapping all nodes in view');
     try {
       const result = await ctx.call('network_coverage', { project, request });
@@ -307,7 +309,7 @@ export function createPlanner(ctx) {
       await (form.mode === 'spots' ? startSpots : startNetwork)(p, Object.keys(NETWORKS).filter((n) => form.networks[n]));
       return;
     }
-    const radio = { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz };
+    const radio = radioFor(p);
     const reach = form.mode === 'reach';
     const networks = Object.keys(NETWORKS).filter((n) => form.networks[n]);
     const from = reach ? [site(form.siteId)].filter(Boolean) : meshSites();
@@ -321,9 +323,9 @@ export function createPlanner(ctx) {
     const used = structuredClone({ ...form, preset: p, networks });
     const request = reach
       ? {
-        siteId: form.siteId, radio, maxDistanceKm: form.maxDistanceKm, siteNoiseRiseDb: form.siteNoiseRiseDb, ...knownNodes(networks),
+        siteId: form.siteId, radio, maxDistanceKm: form.maxDistanceKm, ...knownNodes(networks),
       }
-      : { siteIds, radio: { ...radio, noiseRiseDb: form.siteNoiseRiseDb }, maxDistanceKm: form.maxDistanceKm };
+      : { siteIds, radio, maxDistanceKm: form.maxDistanceKm };
     const openId = keepOpen && view?.rows.find((x) => x.i === view.open)?.pair.id;
     const order = keepOpen && view ? { sort: view.sort, down: view.down, all: view.all, showNoLink: view.showNoLink } : { sort: 'margin', down: true, all: false, showNoLink: true };
     const project = ctx.project();
@@ -400,6 +402,8 @@ export function createPlanner(ctx) {
       .map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (SF${esc(x.sf)}, ${esc(x.bwKhz)} kHz)</option>`).join('')}</optgroup>`).join('')}</select>`;
     const others = Object.keys(NETWORKS).filter((n) => form.networks[n] && Object.hasOwn(NETWORKS, ecosystem(p)) && n !== ecosystem(p)).map((n) => NETWORKS[n].label);
     const sitePreset = ctx.presets().find((x) => x.id === site(form.siteId)?.modemPresetId);
+    const noiseRow = `${row('Extra noise at every radio', num('noiseRiseDb', '1', 'min="0" max="60"'), 'dB')}
+      <p class="note">Gateways in Northwest Indiana report about ${TYPICAL_NOISE_RISE_DB} dB. Use 0 for a quiet place.</p>`;
     return `
       <div class="btnrow plan-modes" role="group" aria-label="What to plan">
         <button data-plan="reach" class="${reach ? 'active' : ''}" aria-pressed="${reach}">Nodes a site reaches</button>
@@ -433,6 +437,7 @@ export function createPlanner(ctx) {
           ${row('Spots to find', `<select data-bind="spotCount">${opts(['1', '2', '3', '4', '5'].map((n) => [n, n]), form.spotCount)}</select>`)}
           ${row('Safety margin', num('marginDb', '1', 'min="0" max="60"'), 'dB')}
           <p class="note">How much stronger than the weakest usable signal a place must get to count as covered.</p>
+          ${noiseRow}
           <label class="chk"><input type="checkbox" data-bind="mustConnect"> Must link to a known node or an earlier spot</label>
           <label class="chk"><input type="checkbox" data-bind="builtUpOnly"> Only count built-up areas</label>` : `
           ${row('Grid cell', num('resolutionM', 'any', `min="${esc(RANGES.resolutionM[0])}"`), 'm')}
@@ -444,7 +449,7 @@ export function createPlanner(ctx) {
           ${find || form.direction === 'hear' ? '' : row('Your TX power', num('myPowerDbm', '0.5'), 'dBm')}` : `
         ${row('Range to check', num('maxDistanceKm', 'any', `min="1" max="${esc(maxKm)}"`), 'km')}
         <p class="note">Up to ${esc(maxKm)} km on this site.</p>
-        ${row(reach ? 'Extra noise at this site' : 'Extra noise at every site', num('siteNoiseRiseDb', '1', 'min="0" max="60"'), 'dB')}`}
+        ${noiseRow}`}
         ${mesh ? '' : `
           <h4>Known nodes</h4>
           ${Object.entries(NETWORKS).map(([id, n]) => `<label class="chk"><input type="checkbox" data-bind="networks.${id}"> ${n.label}</label>`).join('')}
@@ -453,6 +458,7 @@ export function createPlanner(ctx) {
           ${find ? '' : '<label class="chk"><input type="checkbox" data-bind="compareSites"> Show what my sites add</label>'}` : ''}
           ${all && !find && comparing() ? `<div class="plan-device">${sites.map((s) => `<label class="chk"><input type="checkbox" data-add="${esc(s.id)}" ${form.notAdded.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>`).join('')}
           ${row('Safety margin', num('addMarginDb', '1', 'min="0" max="60"'), 'dB')}
+          ${noiseRow}
           <p class="note">A place counts as covered when the signal is this much stronger than the weakest one the radio can decode. Sites you untick are left out completely.</p></div>` : ''}
           ${row('Heard within', `<select data-bind="maxAgeDays">${AGE_CHOICES.map(([d, l]) => `<option value="${d}">${l}</option>`).join('')}</select>`)}
           <h4>Assumed for those nodes</h4>
@@ -475,7 +481,7 @@ export function createPlanner(ctx) {
     const n = r.network;
     const counts = Object.keys(NETWORKS).filter((id) => n.nodes[id]).map((id) => `${n.nodes[id]} ${NETWORKS[id].label}`);
     if (n.sites) counts.push(`${n.sites} of your sites`);
-    const s = predictSignal(-100, used.preset);
+    const s = predictSignal(-100, used.preset, { noiseRiseDb: used.noiseRiseDb });
     const c = r.compare;
     const power = `${esc(used.myPowerDbm)} dBm`;
     const direction = {
@@ -491,7 +497,7 @@ export function createPlanner(ctx) {
         <div class="stat"><div class="k">Added</div><div class="v" data-stat="added">${fmt(c.afterKm2 - c.beforeKm2, 1)} km²</div></div>
         <div class="stat"><div class="k">Grid cell</div><div class="v">${fmt(n.resolutionM, 0)} m</div></div>
       </div>
-      <p class="note">${fmt(c.beforeKm2, 0)} km² before and ${fmt(c.afterKm2, 0)} km² after, out of ${fmt(c.countedKm2, 0)} km² of land in view. Covered means ${fmt(c.minLevelDbm, 0)} dBm or more, which leaves ${esc(used.addMarginDb)} dB to spare.</p>` : `<div class="stats">
+      <p class="note">${fmt(c.beforeKm2, 0)} km² before and ${fmt(c.afterKm2, 0)} km² after, out of ${fmt(c.countedKm2, 0)} km² of land in view. Covered means ${fmt(c.minLevelDbm, 0)} dBm or more, which leaves ${esc(used.addMarginDb)} dB to spare with ${esc(used.noiseRiseDb)} dB of extra noise.</p>` : `<div class="stats">
         <div class="stat"><div class="k">Nodes used</div><div class="v" data-stat="used">${esc(n.used)}</div></div>
         <div class="stat"><div class="k">View at or above lowest level</div><div class="v" data-stat="covered">${fmt(r.coveredPct, 0)}%</div></div>
         <div class="stat"><div class="k">Grid cell</div><div class="v">${fmt(n.resolutionM, 0)} m</div></div>
@@ -499,7 +505,7 @@ export function createPlanner(ctx) {
       <ul class="sources">
         <li>${esc(counts.join(', '))}, heard within ${esc(used.maxAgeDays)} ${used.maxAgeDays === '1' ? 'day' : 'days'}, each followed for ${esc(used.radiusKm)} km.</li>
         ${n.skipped ? `<li>${esc(n.skipped)} left out, because there is no terrain data at their position.</li>` : ''}
-        ${s ? `<li>With ${esc(used.preset.name)}, about ${fmt(s.noiseFloorDbm + s.minSnrDb, 0)} dBm is the weakest signal a radio can decode in a quiet place.</li>` : ''}
+        ${s ? `<li>With ${esc(used.preset.name)}, about ${fmt(s.noiseFloorDbm + s.minSnrDb, 0)} dBm is the weakest signal a radio can decode with ${esc(used.noiseRiseDb)} dB of extra noise.</li>` : ''}
         <li>${direction}</li>
         <li>Height is assumed to be ${esc(used.antennaHeightM)} m for every node. A node on a tower covers far more than shown, and one indoors far less. Cable loss at those nodes is not known and not counted.</li>
         ${used.networks.length > 1 ? '<li>MeshCore and Meshtastic do not talk to each other. Map one network at a time to see its own gaps.</li>' : ''}
@@ -536,7 +542,7 @@ export function createPlanner(ctx) {
       <h4>Assumptions</h4>
       <ul class="sources">
         <li>${esc(used.preset.name)}: SF${esc(used.preset.sf)}, ${esc(used.preset.bwKhz)} kHz at ${esc(used.frequencyMhz)} MHz, up to ${esc(used.maxDistanceKm)} km.</li>
-        <li>Receiver noise figure of ${NOISE_FIGURE_DB} dB, plus ${esc(used.siteNoiseRiseDb)} dB of extra noise at ${reach ? 'your site and none at the other nodes' : 'every site'}.</li>
+        <li>Receiver noise figure of ${NOISE_FIGURE_DB} dB, plus ${esc(used.noiseRiseDb)} dB of extra noise at every ${reach ? 'node and your site' : 'site'}.</li>
         ${reach ? `<li>${used.networks.map((n) => NETWORKS[n].label).join(' and ')} nodes heard within ${esc(used.maxAgeDays)} ${used.maxAgeDays === '1' ? 'day' : 'days'}.</li>
         <li>Antenna height ${esc(used.antennaHeightM)} m and gain ${esc(used.antennaGainDbi)} dBi for each node. TX power comes from the device when it is known, otherwise ${esc(used.txPowerDbm)} dBm.</li>
         ${assumedCounts(rows)}` : '<li>Height, antenna, power and sensitivity come from the Sites tab.</li>'}
@@ -563,7 +569,7 @@ export function createPlanner(ctx) {
       </div>`).join('')}
       <ul class="sources">
         <li>Each spot counts what the ones before it leave open, so the order matters.</li>
-        <li>Covered means at least ${fmt(r.minLevelDbm, 0)} dBm: ${esc(used.preset.name)} with ${esc(used.marginDb)} dB to spare. Open water is not counted.</li>
+        <li>Covered means at least ${fmt(r.minLevelDbm, 0)} dBm: ${esc(used.preset.name)} with ${esc(used.noiseRiseDb)} dB of extra noise and ${esc(used.marginDb)} dB to spare. Open water is not counted.</li>
         <li>${esc(r.used)} known nodes were counted, each assumed to be ${esc(used.antennaHeightM)} m high unless it is your own site.</li>
         <li>The search tries high ground. It does not know who owns a place, or if there is power or a mast.</li>
       </ul>
