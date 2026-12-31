@@ -107,7 +107,8 @@ runs when a `v*` tag is pushed.
 `crates/pathless-web` serves the same UI and engine to many visitors at once. It
 is for planning 900 MHz LoRa mesh sites: only 902 to 928 MHz is accepted, and by
 default only sites in and around Indiana, which an admin page can change. See
-[its README](crates/pathless-web/README.md) to run it.
+[its README](crates/pathless-web/README.md) to run it, and
+[deploy](deploy/README.md) to put it on a server.
 
 ## Project layout
 
@@ -120,6 +121,7 @@ default only sites in and around Indiana, which an admin page can change. See
 | `crates/pathless-web` | Web server for 900 MHz LoRa mesh planning in a browser |
 | `app/src-tauri` | Tauri desktop shell (IPC commands) |
 | `app/ui` | Map UI: plain ES modules + vendored MapLibre GL JS (no Node build step) |
+| `deploy` | Install and release scripts for running the web server on a VM |
 | `packaging/arch` | PKGBUILD for Arch-based distributions |
 | `docs/brand` | Logo, icon and brand sheet |
 
