@@ -1,10 +1,10 @@
-// Planner tab (web mode): which known nodes a site would reach, and how the
-// project's own sites link up. The server does the radio work.
+// Planner tab (web mode): which known nodes a site would reach, how the
+// project's own sites link up, and what all known nodes cover together. The server does the radio work.
 
 import { esc, fmt } from './html.js';
 import { nodeListHtml } from './nodes.js';
 import { NETWORKS, AGE_CHOICES, plainText } from './layers.js';
-import { NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, CLEAR_MARGIN_DB } from './lora.js';
+import { NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, CLEAR_MARGIN_DB, predictSignal } from './lora.js';
 
 const CLASSES = {
   clear: { label: 'Clear', mark: '✓', color: '#1a9850', width: 3.5, dash: null },
@@ -93,7 +93,8 @@ const lineSample = ({ color, width, dash }) => `<svg width="34" height="10" aria
  * `ctx` is what the planner needs from the app: cfg, project(), presets(), devices() for the
  * node catalog, pickDevice(siteId, node), deviceNotes(siteId),
  * call, busy, unbusy, toast, blocked(), needsLogin(), failed(), bind, row, num, opts, keepInRange,
- * defaultFrequency, mapView, open() to show the tab and afterRun().
+ * defaultFrequency, mapView, open() to show the tab, afterRun(), rxLegend(),
+ * showCoverage(result), clearCoverage() and coverage() for the result on the map.
  */
 export function createPlanner(ctx) {
   const { cfg, row, num, opts } = ctx;
@@ -112,6 +113,11 @@ export function createPlanner(ctx) {
     txPowerDbm: 22,
     leftOut: new Set(),
     typicalId: null, // catalog device behind the assumed values
+    includeSites: true,
+    radiusKm: Math.min(15, cfg.limits.maxRadiusKm ?? 15),
+    resolutionM: 100,
+    rxHeightM: 1.5,
+    rxGainDbi: 2,
   };
   const chosen = new Map(); // node id to the catalog device the visitor says it is
   const picker = { at: null, query: '' }; // open for 'typical', 'site:<id>' or 'node:<id>'
@@ -123,9 +129,14 @@ export function createPlanner(ctx) {
     antennaGainDbi: [-20, 40, 2, 'dBi'],
     txPowerDbm: [-20, 50, 22, 'dBm'],
     frequencyMhz: [cfg.freqMinMhz, cfg.freqMaxMhz, ctx.defaultFrequency, 'MHz'],
+    radiusKm: [0.5, cfg.limits.maxRadiusKm ?? 60, 15, 'km'],
+    resolutionM: [cfg.limits.minResolutionM ?? 10, 5000, 100, 'm'],
+    rxHeightM: [0.5, 500, 1.5, 'm'],
+    rxGainDbi: [-20, 40, 2, 'dBi'],
   };
   let run = null; // the last result with everything it was based on
   let view = null; // table state for that result
+  let network = null; // the last combined coverage: { result, used }
   let resultMap = null;
 
   const site = (id) => ctx.project().sites.find((s) => s.id === id);
@@ -164,10 +175,44 @@ export function createPlanner(ctx) {
   }
 
   // -------------------------------------------------------------- running ---
+  const knownNodes = (networks) => ({
+    networks, maxAgeDays: Number(form.maxAgeDays),
+    defaults: { antennaHeightM: form.antennaHeightM, antennaGainDbi: form.antennaGainDbi, txPowerDbm: form.txPowerDbm },
+    devices: Object.fromEntries(chosen),
+  });
+
+  /** One map of the strongest signal from every known node in view. */
+  async function startNetwork(p, networks) {
+    if (!networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
+    if (await ctx.needsLogin('The planner')) return;
+    const used = structuredClone({ ...form, preset: p, networks });
+    const b = ctx.mapView.map.getBounds();
+    const project = structuredClone(ctx.project());
+    Object.assign(project.coverage, {
+      frequencyMhz: form.frequencyMhz, rxHeightM: form.rxHeightM, rxGainDbi: form.rxGainDbi, rxLineLossDb: 0,
+      maxRadiusKm: form.radiusKm, resolutionM: form.resolutionM, output: 'rxDbm', legend: ctx.rxLegend(),
+    });
+    const request = { ...knownNodes(networks), bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], includeSites: form.includeSites };
+    ctx.busy('Mapping all nodes in view');
+    try {
+      const result = await ctx.call('network_coverage', { project, request });
+      network = { result, used };
+      await ctx.mapView.ready;
+      ctx.showCoverage(result);
+      ctx.toast(`Combined coverage done in ${(result.computeMs / 1000).toFixed(1)} s`, 'ok');
+    } catch (e) {
+      ctx.failed('Combined coverage failed', e, 'The planner');
+    } finally {
+      ctx.unbusy();
+      ctx.afterRun();
+    }
+  }
+
   async function start(keepOpen = false) {
     const p = preset();
     if (!p) { ctx.toast('Choose a modem preset first.', 'error'); return; }
     if (ctx.blocked()) return;
+    if (form.mode === 'network') { await startNetwork(p, Object.keys(NETWORKS).filter((n) => form.networks[n])); return; }
     const radio = { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz };
     const reach = form.mode === 'reach';
     const networks = Object.keys(NETWORKS).filter((n) => form.networks[n]);
@@ -182,9 +227,7 @@ export function createPlanner(ctx) {
     const used = structuredClone({ ...form, preset: p, networks });
     const request = reach
       ? {
-        siteId: form.siteId, radio, maxDistanceKm: form.maxDistanceKm, siteNoiseRiseDb: form.siteNoiseRiseDb, networks, maxAgeDays: Number(form.maxAgeDays),
-        defaults: { antennaHeightM: form.antennaHeightM, antennaGainDbi: form.antennaGainDbi, txPowerDbm: form.txPowerDbm },
-        devices: Object.fromEntries(chosen),
+        siteId: form.siteId, radio, maxDistanceKm: form.maxDistanceKm, siteNoiseRiseDb: form.siteNoiseRiseDb, ...knownNodes(networks),
       }
       : { siteIds, radio: { ...radio, noiseRiseDb: form.siteNoiseRiseDb }, maxDistanceKm: form.maxDistanceKm };
     const openId = keepOpen && view?.rows.find((x) => x.i === view.open)?.pair.id;
@@ -247,6 +290,8 @@ export function createPlanner(ctx) {
     const p = preset();
     const sites = ctx.project().sites;
     const reach = form.mode === 'reach';
+    const mesh = form.mode === 'mesh';
+    const all = form.mode === 'network';
     const typical = device(form.typicalId);
     const ecosystems = [...new Set(ctx.presets().map((x) => x.ecosystem))];
     const presetSelect = `<select data-bind="presetId">${ecosystems.map((e) => `<optgroup label="${esc(e)}">${ctx.presets().filter((x) => x.ecosystem === e)
@@ -256,24 +301,35 @@ export function createPlanner(ctx) {
     return `
       <div class="btnrow plan-modes" role="group" aria-label="What to plan">
         <button data-plan="reach" class="${reach ? 'active' : ''}" aria-pressed="${reach}">Nodes a site reaches</button>
-        <button data-plan="mesh" class="${reach ? '' : 'active'}" aria-pressed="${!reach}">Links between my sites</button>
+        <button data-plan="mesh" class="${mesh ? 'active' : ''}" aria-pressed="${mesh}">Links between my sites</button>
+        <button data-plan="network" class="${all ? 'active' : ''}" aria-pressed="${all}">Coverage of all nodes</button>
       </div>
       <div class="card" id="plan-form">
-        ${reach ? row('Site', `<select data-bind="siteId">${opts(sites.map((s) => [s.id, s.name]), form.siteId)}</select>`) : `
-          <h4>Sites</h4>${sites.map((s) => `<label class="chk"><input type="checkbox" data-mesh="${esc(s.id)}" ${form.leftOut.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>${siteDevice(s)}`).join('')}`}
+        ${reach ? row('Site', `<select data-bind="siteId">${opts(sites.map((s) => [s.id, s.name]), form.siteId)}</select>`) : ''}
+        ${all ? '<p class="note">Maps the strongest signal from every known node in the current map view, so gaps show. Move and zoom the map to the area you want first.</p>' : ''}
+        ${mesh ? `
+          <h4>Sites</h4>${sites.map((s) => `<label class="chk"><input type="checkbox" data-mesh="${esc(s.id)}" ${form.leftOut.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>${siteDevice(s)}`).join('')}` : ''}
         ${reach && site(form.siteId) ? siteDevice(site(form.siteId)) : ''}
         ${reach && site(form.siteId)?.positionApproximate ? '<p class="note unverified">The position of this site is approximate. Confirm it on the Sites tab first.</p>' : ''}
         <h4>Radio</h4>
         ${row('Modem preset', presetSelect)}
         ${reach && sitePreset && sitePreset !== p ? `<p class="note unverified">This site is set to ${esc(sitePreset.name)} on the Sites tab.</p>` : ''}
         ${row('Frequency', num('frequencyMhz', '0.001', `min="${cfg.freqMinMhz}" max="${cfg.freqMaxMhz}"`), 'MHz')}
+        ${all ? `
+          ${row('Range of each node', num('radiusKm', 'any', `min="0.5" max="${esc(RANGES.radiusKm[1])}"`), 'km')}
+          ${row('Grid cell', num('resolutionM', 'any', `min="${esc(RANGES.resolutionM[0])}"`), 'm')}
+          <p class="note">Cells get larger on their own when the area or the number of nodes is large.</p>
+          <h4>Your radio</h4>
+          ${row('Height above ground', num('rxHeightM', '0.5'), 'm')}
+          ${row('Antenna gain', num('rxGainDbi', '0.5'), 'dBi')}` : `
         ${row('Range to check', num('maxDistanceKm', 'any', `min="1" max="${esc(maxKm)}"`), 'km')}
         <p class="note">Up to ${esc(maxKm)} km on this site.</p>
-        ${row(reach ? 'Extra noise at this site' : 'Extra noise at every site', num('siteNoiseRiseDb', '1', 'min="0" max="60"'), 'dB')}
-        ${reach ? `
+        ${row(reach ? 'Extra noise at this site' : 'Extra noise at every site', num('siteNoiseRiseDb', '1', 'min="0" max="60"'), 'dB')}`}
+        ${mesh ? '' : `
           <h4>Known nodes</h4>
           ${Object.entries(NETWORKS).map(([id, n]) => `<label class="chk"><input type="checkbox" data-bind="networks.${id}"> ${n.label}</label>`).join('')}
           ${others.length ? `<p class="note unverified">${others.join(' and ')} nodes cannot decode a ${esc(p.ecosystem)} signal. For them the result only shows radio range.</p>` : ''}
+          ${all && sites.length ? '<label class="chk"><input type="checkbox" data-bind="includeSites"> My own sites too</label>' : ''}
           ${row('Heard within', `<select data-bind="maxAgeDays">${AGE_CHOICES.map(([d, l]) => `<option value="${d}">${l}</option>`).join('')}</select>`)}
           <h4>Assumed for those nodes</h4>
           <p class="note">Meshtastic nodes report their hardware, and its power is used when it is known. MeshCore nodes do not. Pick what most people run, or type the values.</p>
@@ -282,14 +338,39 @@ export function createPlanner(ctx) {
           ${typical?.txPowerDbm === null ? `<p class="note unverified">Its TX power is not verified, so ${esc(form.txPowerDbm)} dBm is kept.</p>` : ''}</div>` : ''}
           ${row('Antenna height', num('antennaHeightM', '0.5'), 'm')}
           ${row('Antenna gain', num('antennaGainDbi', '0.5'), 'dBi')}
-          ${row('TX power, unknown hardware', num('txPowerDbm', '0.5'), 'dBm')}` : ''}
-        <div class="btnrow"><button id="plan-run" class="primary" ${sites.length && p ? '' : 'disabled'}>${reach ? 'Check nodes' : 'Check links'}</button></div>
-        ${sites.length ? '' : '<p class="note">Add a site first.</p>'}
+          ${row('TX power, unknown hardware', num('txPowerDbm', '0.5'), 'dBm')}`}
+        <div class="btnrow"><button id="plan-run" class="primary" ${(all || sites.length) && p ? '' : 'disabled'}>${all ? 'Map this view' : reach ? 'Check nodes' : 'Check links'}</button></div>
+        ${all || sites.length ? '' : '<p class="note">Add a site first.</p>'}
         ${p ? '' : '<p class="note unverified">The modem presets could not be loaded, so the planner cannot run.</p>'}
       </div>`;
   }
 
   // -------------------------------------------------------------- results ---
+  function renderNetwork() {
+    const { result: r, used } = network;
+    const n = r.network;
+    const counts = Object.keys(NETWORKS).filter((id) => n.nodes[id]).map((id) => `${n.nodes[id]} ${NETWORKS[id].label}`);
+    if (n.sites) counts.push(`${n.sites} of your sites`);
+    const s = predictSignal(-100, used.preset);
+    return `
+      <h3>Combined coverage</h3>
+      <div class="stats">
+        <div class="stat"><div class="k">Nodes used</div><div class="v" data-stat="used">${esc(n.used)}</div></div>
+        <div class="stat"><div class="k">View at or above lowest level</div><div class="v" data-stat="covered">${fmt(r.coveredPct, 0)}%</div></div>
+        <div class="stat"><div class="k">Grid cell</div><div class="v">${fmt(n.resolutionM, 0)} m</div></div>
+      </div>
+      <ul class="sources">
+        <li>${esc(counts.join(', '))}, heard within ${esc(used.maxAgeDays)} ${used.maxAgeDays === '1' ? 'day' : 'days'}, each followed for ${esc(used.radiusKm)} km.</li>
+        ${n.skipped ? `<li>${esc(n.skipped)} left out, because there is no terrain data at their position.</li>` : ''}
+        ${s ? `<li>With ${esc(used.preset.name)}, about ${fmt(s.noiseFloorDbm + s.minSnrDb, 0)} dBm is the weakest signal a radio can decode in a quiet place.</li>` : ''}
+        <li>This shows where you would hear a node. Being heard also depends on your own power.</li>
+        <li>Height is assumed to be ${esc(used.antennaHeightM)} m for every node. A node on a tower covers far more than shown, and one indoors far less.</li>
+        ${used.networks.length > 1 ? '<li>MeshCore and Meshtastic do not talk to each other. Map one network at a time to see its own gaps.</li>' : ''}
+      </ul>
+      ${list(r.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}
+      <div class="btnrow"><button id="net-clear">Clear map</button></div>`;
+  }
+
   function renderResults() {
     const { result: r, used, kind } = run;
     const reach = kind === 'reach';
@@ -414,7 +495,7 @@ export function createPlanner(ctx) {
     const sites = ctx.project().sites;
     if (!site(form.siteId)) form.siteId = sites[0]?.id ?? null;
     if (!preset()) usePreset(site(form.siteId)?.modemPresetId);
-    panel.innerHTML = `<h3>Planner</h3>${renderForm()}${run ? renderResults() : ''}`;
+    panel.innerHTML = `<h3>Planner</h3>${renderForm()}${form.mode === 'network' ? (network && ctx.coverage() === network.result ? renderNetwork() : '') : run ? renderResults() : ''}`;
 
     const again = () => render(panel);
     ctx.bind(panel.querySelector('#plan-form'), form, (key, value) => {
@@ -432,7 +513,8 @@ export function createPlanner(ctx) {
     formBox.addEventListener('click', (e) => { if (pickerClick(e)) { again(); panel.querySelector('#plan-form .node-search')?.focus(); } });
     formBox.addEventListener('input', filterList);
     panel.querySelector('#plan-run').addEventListener('click', () => start());
-    if (!run) return;
+    panel.querySelector('#net-clear')?.addEventListener('click', () => { network = null; ctx.clearCoverage(); again(); });
+    if (!run || form.mode === 'network') return;
     panel.querySelector('#plan-nolink').addEventListener('change', (e) => { view.showNoLink = e.target.checked; drawMap(); });
     panel.querySelector('#plan-clear').addEventListener('click', () => { reset(); again(); });
     panel.querySelector('#plan-table').addEventListener('input', filterList);
@@ -481,11 +563,16 @@ export function createPlanner(ctx) {
   }
 
   function reset() {
-    run = view = null;
+    run = view = network = null;
     drawMap();
   }
 
-  return { render, reset, projectChanged: drawMap };
+  function openNetwork() {
+    form.mode = 'network';
+    ctx.open();
+  }
+
+  return { render, reset, openNetwork, projectChanged: drawMap };
 }
 
 const fieldName = (f) => FIELD_NAMES[f] ?? plainText(f) ?? 'other';

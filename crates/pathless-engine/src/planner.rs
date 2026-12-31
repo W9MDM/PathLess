@@ -97,6 +97,28 @@ pub struct TargetNode {
     pub assumed: Vec<String>,
 }
 
+impl TargetNode {
+    /// The node as a site with no antenna pattern and no losses. Its antenna
+    /// gain has to be added on top.
+    pub(crate) fn as_site(&self) -> Site {
+        Site {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            lat: self.lat,
+            lon: self.lon,
+            color: String::new(),
+            antenna_height_m: self.antenna_height_m,
+            antenna_id: None,
+            azimuth_deg: 0.0,
+            downtilt_deg: 0.0,
+            tx_power_dbm: self.tx_power_dbm,
+            line_loss_db: 0.0,
+            other_loss_db: 0.0,
+            rx_sensitivity_dbm: self.rx_sensitivity_dbm.unwrap_or(0.0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReachRequest {
@@ -525,21 +547,7 @@ pub fn reach(
     let results: Vec<_> = chosen
         .par_iter()
         .map(|(_, t)| {
-            let target_site = Site {
-                id: t.id.clone(),
-                name: t.name.clone(),
-                lat: t.lat,
-                lon: t.lon,
-                color: String::new(),
-                antenna_height_m: t.antenna_height_m,
-                antenna_id: None,
-                azimuth_deg: 0.0,
-                downtilt_deg: 0.0,
-                tx_power_dbm: t.tx_power_dbm,
-                line_loss_db: 0.0,
-                other_loss_db: 0.0,
-                rx_sensitivity_dbm: t.rx_sensitivity_dbm.unwrap_or(0.0),
-            };
+            let target_site = t.as_site();
             let target = End {
                 site: &target_site,
                 extra_gain_dbi: t.antenna_gain_dbi,

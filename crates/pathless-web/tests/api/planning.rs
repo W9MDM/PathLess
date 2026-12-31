@@ -94,6 +94,74 @@ async fn mesh_links_the_sites_without_loaded_terrain() {
     assert_eq!(s.state.memory.used(), 0);
 }
 
+fn network(change: impl FnOnce(&mut Value, &mut Value)) -> Value {
+    let mut project = project();
+    let mut request = json!({
+        "bbox": [-87.25, 41.57, -87.12, 41.65],
+        "defaults": {"antennaHeightM": 6, "antennaGainDbi": 2, "txPowerDbm": 20},
+    });
+    change(&mut project, &mut request);
+    json!({"project": project, "request": request})
+}
+
+#[tokio::test]
+async fn combined_coverage_maps_every_node_near_the_area() {
+    let s = with_nodes().await;
+    let r = s.post("network_coverage", "", network(|_, _| {})).await;
+    let me = r.cookie();
+    let job = s.finish(&r, &me).await;
+    assert_eq!(job["state"], "done", "{job}");
+    let nodes_only = &job["result"];
+    let info = &nodes_only["network"];
+    // The far node is out of reach of the area.
+    assert_eq!(info["nodes"], json!({"meshtastic": 2, "meshcore": 1}), "{info}");
+    assert_eq!((&info["used"], &info["skipped"], &info["sites"]), (&json!(3), &json!(0), &json!(0)));
+    assert!(nodes_only["imageDataUrl"].as_str().unwrap().starts_with("data:image/png"));
+    assert!(warned(nodes_only, "about 31 m"));
+    let at = json!({"lat": 41.61, "lon": -87.21});
+    let level = |v: Value| v.as_f64().unwrap();
+    let before = level(s.post("coverage_value_at", &me, at.clone()).await.body);
+    let used = s.state.memory.used();
+    assert!(used > 0, "the grid is counted");
+    assert!(s.post("data_status", &me, json!({})).await.body.is_null(), "no terrain is left loaded");
+
+    let louder = network(|_, r| r["devices"] = json!({"!00000001": "heltec-wifi-lora-32-v3"}));
+    let job = s.finish(&s.post("network_coverage", &me, louder).await, &me).await;
+    assert_eq!(job["state"], "done", "{job}");
+    let after = level(s.post("coverage_value_at", &me, at).await.body);
+    assert!((after - before - 1.0).abs() < 0.01, "{before} to {after}");
+    assert_eq!(s.state.memory.used(), used, "the new grid replaces the old one");
+
+    let with_sites = network(|_, r| {
+        r["networks"] = json!(["meshcore"]);
+        r["includeSites"] = json!(true);
+    });
+    let job = s.finish(&s.post("network_coverage", &me, with_sites).await, &me).await;
+    let info = &job["result"]["network"];
+    assert_eq!((&info["used"], &info["sites"]), (&json!(3), &json!(2)), "{job}");
+    assert_eq!(info["nodes"], json!({"meshtastic": 0, "meshcore": 1}));
+}
+
+#[tokio::test]
+async fn combined_coverage_requests_are_checked() {
+    let s = with_nodes().await;
+    type Change = fn(&mut Value, &mut Value);
+    let bad: [(Change, &str); 7] = [
+        (|p, _| p["coverage"]["frequencyMhz"] = json!(433), "902 to 928 MHz"),
+        (|p, _| p["coverage"]["output"] = json!("pathLossDb"), "received level"),
+        (|_, r| r["bbox"] = json!([-87.1, 41.6, -87.2, 41.7]), "not valid"),
+        (|_, r| r["bbox"] = json!([-105.1, 39.6, -105.0, 39.7]), "outside Indiana"),
+        (|_, r| r["bbox"] = json!([-88.0, 38.0, -85.0, 41.7]), "Zoom in"),
+        (|_, r| r["bbox"] = json!([-86.0, 38.5, -85.9, 38.6]), "No nodes"),
+        (|_, r| r["networks"] = json!(["lorawan"]), "Unknown network"),
+    ];
+    for (change, text) in bad {
+        let r = s.post("network_coverage", "", network(change)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(r.error().contains(text), "{} / {text}", r.error());
+    }
+}
+
 #[tokio::test]
 async fn planner_requests_are_checked_before_queueing() {
     let s = with_nodes().await;

@@ -1,5 +1,5 @@
-//! Planner jobs: which known nodes a site would reach, and how a set of sites
-//! link up. Each job loads the terrain it needs beside whatever the visitor has
+//! Planner jobs: which known nodes a site would reach, how a set of sites link
+//! up, and what a whole network covers. Each job loads the terrain it needs beside whatever the visitor has
 //! loaded, and drops it when it is done.
 
 use std::collections::HashMap;
@@ -9,10 +9,11 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use pathless_data::{geodesy, BBox, LatLon, Progress};
+use pathless_engine::coverage::{self, NetworkRequest};
 use pathless_engine::dataset::{self, Dataset};
 use pathless_engine::lora::Modem;
 use pathless_engine::planner::{self, MeshRequest, RadioSettings, ReachRequest, TargetNode};
-use pathless_engine::project::{DemChoice, Project};
+use pathless_engine::project::{CoverageOutput, DemChoice, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -22,6 +23,7 @@ use crate::nodes::{self, Node};
 use crate::routes::{
     accepted, ensure_session, library, load_terrain, short, ApiError, ApiJson, ApiResult, NODE_CATALOG,
 };
+use crate::session::{Held, Session};
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::validate;
@@ -54,6 +56,14 @@ pub struct Reach {
     max_distance_km: f64,
     #[serde(default)]
     site_noise_rise_db: Option<f64>,
+    #[serde(flatten)]
+    known: Known,
+}
+
+/// Which known nodes a job uses, and what it takes them to be.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Known {
     /// Empty means every network.
     #[serde(default)]
     networks: Vec<String>,
@@ -162,6 +172,56 @@ fn target(node: Node, catalog: &Catalog, chosen: Option<&String>, defaults: Defa
     (target, about)
 }
 
+impl Known {
+    fn check(&self) -> Result<(), String> {
+        validate::range("Default antenna height (m)", self.defaults.antenna_height_m, 0.0, 1_000.0)?;
+        validate::range("Default antenna gain (dBi)", self.defaults.antenna_gain_dbi, -50.0, 60.0)?;
+        validate::range("Default transmit power (dBm)", self.defaults.tx_power_dbm, -50.0, 80.0)?;
+        validate::range("Node age (days)", self.max_age_days.unwrap_or(1.0), 0.01, 3_650.0)?;
+        if let Some(n) = self.networks.iter().find(|n| !nodes::networks().any(|known| known == *n)) {
+            return Err(format!("Unknown network '{}'", n.chars().take(40).collect::<String>()));
+        }
+        if self.devices.values().any(|id| !CATALOG.by_id.contains_key(id)) {
+            return Err("A chosen device is not in the catalog".into());
+        }
+        Ok(())
+    }
+
+    /// The nodes at positions that `near` accepts.
+    async fn find(&self, state: &Arc<AppState>, near: impl Fn(LatLon) -> bool) -> ApiResult<Vec<Node>> {
+        if !nodes::enabled(&state.store.get()) {
+            return Err(ApiError::bad("This server has no list of known nodes"));
+        }
+        let (known, networks, age) = (state.clone(), self.networks.clone(), self.max_age_days);
+        let found = short(state, move || {
+            let mut all = Vec::new();
+            for n in nodes::networks().filter(|n| networks.is_empty() || networks.iter().any(|x| x == n)) {
+                all.extend(nodes::list(&known, n, nodes::since_days(age))?);
+            }
+            Ok(all)
+        });
+        let mut found: Vec<Node> = found.await?.map_err(|e: anyhow::Error| internal(e))?;
+        found.retain(|n| near(LatLon::new(n.lat, n.lon)));
+        Ok(found)
+    }
+
+    /// The nodes as the engine needs them, with what is told about each.
+    fn targets(&self, found: Vec<Node>) -> Vec<(TargetNode, Value)> {
+        found
+            .into_iter()
+            .map(|n| {
+                let chosen = self.devices.get(&n.id);
+                target(n, &CATALOG, chosen, self.defaults)
+            })
+            .collect()
+    }
+}
+
+/// Height is always assumed, so fewer than three means the catalog was used.
+fn catalog_note(targets: &[TargetNode]) -> Option<String> {
+    targets.iter().any(|t| t.assumed.len() < 3).then(|| FROM_CATALOG.to_string())
+}
+
 fn check(p: &Project, s: &Settings, radio: &RadioSettings, max_distance_km: f64) -> Result<(), String> {
     validate::project(p, s)?;
     validate::band("Radio frequency", radio.frequency_mhz)?;
@@ -207,12 +267,13 @@ fn terrain(mut project: Project, points: &[LatLon], s: &Settings) -> Result<Terr
 fn submit<R: Serialize + Send + 'static>(
     state: &Arc<AppState>,
     headers: &HeaderMap,
+    kind: Kind,
     terrain: Terrain,
     mut notes: Vec<String>,
-    work: impl FnOnce(&Project, &Dataset, &Arc<Job>) -> anyhow::Result<R> + Send + 'static,
+    work: impl FnOnce(&Project, &Dataset, &Arc<Job>, &Arc<Session>) -> anyhow::Result<R> + Send + 'static,
 ) -> ApiResult<Response> {
     let (session, set) = ensure_session(state, headers)?;
-    let job = jobs::submit(state, &session, Kind::Planner, |job| {
+    let job = jobs::submit(state, &session, kind, |job| {
         let (state, session) = (state.clone(), session.clone());
         async move {
             let Terrain { bbox, project, note } = terrain;
@@ -223,7 +284,7 @@ fn submit<R: Serialize + Send + 'static>(
             let _ = tokio::task::spawn_blocking(move || trim.trim_cache()).await;
             let held = loaded.map_err(|e| state.public_error(e))?;
             let result = tokio::task::spawn_blocking(move || {
-                let result = work(&project, &held.value, &job)?;
+                let result = work(&project, &held.value, &job, &session)?;
                 Ok::<_, anyhow::Error>(serde_json::to_value(result)?)
             });
             let mut result = result
@@ -251,37 +312,16 @@ pub async fn plan_reach(
     let s = state.store.get();
     let checked = || -> Result<LatLon, String> {
         check(&project, &s, &r.radio, r.max_distance_km)?;
-        validate::range("Default antenna height (m)", r.defaults.antenna_height_m, 0.0, 1_000.0)?;
-        validate::range("Default antenna gain (dBi)", r.defaults.antenna_gain_dbi, -50.0, 60.0)?;
-        validate::range("Default transmit power (dBm)", r.defaults.tx_power_dbm, -50.0, 80.0)?;
-        validate::range("Node age (days)", r.max_age_days.unwrap_or(1.0), 0.01, 3_650.0)?;
-        if let Some(n) = r.networks.iter().find(|n| !nodes::networks().any(|known| known == *n)) {
-            return Err(format!("Unknown network '{}'", n.chars().take(40).collect::<String>()));
-        }
-        if r.devices.values().any(|id| !CATALOG.by_id.contains_key(id)) {
-            return Err("A chosen device is not in the catalog".into());
-        }
+        r.known.check()?;
         let site = project.site(&r.site_id).ok_or("Choose a site")?;
         validate::site_in_region(site, &s)?;
         Ok(LatLon::new(site.lat, site.lon))
     };
     let site = checked().map_err(ApiError::bad)?;
-    if !nodes::enabled(&s) {
-        return Err(ApiError::bad("This server has no list of known nodes"));
-    }
-    let (known, networks, age) = (state.clone(), r.networks.clone(), r.max_age_days);
-    let found = short(&state, move || {
-        let mut all = Vec::new();
-        for n in nodes::networks().filter(|n| networks.is_empty() || networks.iter().any(|x| x == n)) {
-            all.extend(nodes::list(&known, n, nodes::since_days(age))?);
-        }
-        Ok(all)
-    });
-    let mut found: Vec<Node> = found.await?.map_err(|e: anyhow::Error| internal(e))?;
-    let at = |n: &Node| LatLon::new(n.lat, n.lon);
-    found.retain(|n| geodesy::geodesic_distance_m(site, at(n)) <= r.max_distance_km * 1000.0);
+    let in_range = |p| geodesy::geodesic_distance_m(site, p) <= r.max_distance_km * 1000.0;
+    let found = r.known.find(&state, in_range).await?;
 
-    let points: Vec<LatLon> = found.iter().map(at).chain([site]).collect();
+    let points: Vec<LatLon> = found.iter().map(|n| LatLon::new(n.lat, n.lon)).chain([site]).collect();
     let terrain = terrain(project, &points, &s).map_err(ApiError::bad)?;
     let mut notes = Vec::new();
     if found.is_empty() {
@@ -289,16 +329,11 @@ pub async fn plan_reach(
     }
     let mut hardware = HashMap::new();
     let mut targets = Vec::with_capacity(found.len());
-    for n in found {
-        let chosen = r.devices.get(&n.id);
-        let (t, about) = target(n, &CATALOG, chosen, r.defaults);
+    for (t, about) in r.known.targets(found) {
         hardware.insert(t.id.clone(), about);
         targets.push(t);
     }
-    // Height is always assumed, so fewer than three means the catalog was used.
-    if targets.iter().any(|t| t.assumed.len() < 3) {
-        notes.push(FROM_CATALOG.to_string());
-    }
+    notes.extend(catalog_note(&targets));
     let request = ReachRequest {
         site_id: r.site_id,
         radio: r.radio,
@@ -307,7 +342,7 @@ pub async fn plan_reach(
         targets,
     };
     let antennas = library(&state, &headers);
-    submit(&state, &headers, terrain, notes, move |project, ds, job| {
+    submit(&state, &headers, Kind::Planner, terrain, notes, move |project, ds, job, _| {
         let result = planner::reach(project, &request, ds, &antennas, |p| job.set_progress(p))?;
         let mut result = serde_json::to_value(result)?;
         for n in result["nodes"].as_array_mut().into_iter().flatten() {
@@ -344,8 +379,99 @@ pub async fn plan_mesh(
     let points = checked().map_err(ApiError::bad)?;
     let terrain = terrain(project, &points, &s).map_err(ApiError::bad)?;
     let antennas = library(&state, &headers);
-    submit(&state, &headers, terrain, Vec::new(), move |project, ds, job| {
+    submit(&state, &headers, Kind::Planner, terrain, Vec::new(), move |project, ds, job, _| {
         planner::mesh(project, &request, ds, &antennas, |p| job.set_progress(p))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkCoverage {
+    /// Area to map: west, south, east, north.
+    bbox: [f64; 4],
+    #[serde(flatten)]
+    known: Known,
+    /// Count the project's own sites as part of the network.
+    #[serde(default)]
+    include_sites: bool,
+}
+
+/// Coverage of all known nodes together: the strongest signal at each place.
+/// The receiver, frequency, distance, resolution and legend are the project's
+/// coverage settings.
+pub async fn network_coverage(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(Args { project, request: r }): ApiJson<Args<NetworkCoverage>>,
+) -> ApiResult<Response> {
+    let s = state.store.get();
+    let radius_m = project.coverage.max_radius_km * 1000.0;
+    let checked = || -> Result<BBox, String> {
+        validate::project(&project, &s)?;
+        validate::band("Coverage frequency", project.coverage.frequency_mhz)?;
+        r.known.check()?;
+        if project.coverage.output != CoverageOutput::RxDbm {
+            return Err("Combined coverage only shows received level".into());
+        }
+        let [west, south, east, north] = r.bbox;
+        let mut area = BBox::new(west, south, east, north);
+        if !area.is_valid() {
+            return Err("The area to map is not valid".into());
+        }
+        if s.region.enabled {
+            area = area.intersection(&s.region.outer()).ok_or(format!("This area is outside {}", s.region.name))?;
+        }
+        let km2 = area.area_km2();
+        if km2 > s.max_area_km2 {
+            let most = s.max_area_km2;
+            return Err(format!("This area is {km2:.0} km2, the limit is {most:.0} km2. Zoom in and try again"));
+        }
+        Ok(area)
+    };
+    let area = checked().map_err(ApiError::bad)?;
+    let around = area.expand_m(radius_m);
+    let found = r.known.find(&state, |p| around.contains(p)).await?;
+
+    let count = |network: &str| found.iter().filter(|n| n.network == network).count();
+    let counts: HashMap<&str, usize> = nodes::networks().map(|n| (n, count(n))).collect();
+    let sites: Vec<_> = if r.include_sites { project.sites.clone() } else { Vec::new() };
+    let sites: Vec<_> = sites.into_iter().filter(|x| around.contains(LatLon::new(x.lat, x.lon))).collect();
+    if found.is_empty() && sites.is_empty() {
+        return Err(ApiError::bad(
+            "No nodes are in or near this area. Move the map, or include nodes heard longer ago",
+        ));
+    }
+    let approximate = found.iter().filter(|n| n.position_approximate).count();
+    let corners = [LatLon::new(area.min_lat, area.min_lon), LatLon::new(area.max_lat, area.max_lon)];
+    let places = found.iter().map(|n| (n.lat, n.lon)).chain(sites.iter().map(|x| (x.lat, x.lon)));
+    let points: Vec<LatLon> = places.map(|(lat, lon)| LatLon::new(lat, lon)).chain(corners).collect();
+    let terrain = terrain(project, &points, &s)
+        .map_err(|_| ApiError::bad("This covers too large an area. Zoom in or lower the distance for each node"))?;
+
+    let targets: Vec<TargetNode> = r.known.targets(found).into_iter().map(|(t, _)| t).collect();
+    let mut notes: Vec<String> = catalog_note(&targets).into_iter().collect();
+    if approximate > 0 {
+        notes.push(format!("{approximate} nodes have approximate positions, so the map is rough around them"));
+    }
+    let max_cells = s.max_coverage_cells as usize;
+    let antennas = library(&state, &headers);
+    let app = state.clone();
+    submit(&state, &headers, Kind::Coverage, terrain, notes, move |project, ds, job, session| {
+        // 4 bytes a cell for the grid and about as much for the image.
+        let asked = area.area_km2() * 1.1e6 / project.coverage.resolution_m.powi(2);
+        let bytes = asked.min(max_cells as f64) as u64 * 8;
+        let limit = app.store.get().max_memory_mb * 1_000_000;
+        let lease = app.sessions.reserve(&app.memory, session, false, bytes, limit).map_err(anyhow::Error::msg)?;
+        let site_refs: Vec<_> = sites.iter().collect();
+        let request = NetworkRequest { area, max_cells, sites: &site_refs, nodes: &targets };
+        let (value, summary, info) = coverage::network(project, ds, &antennas, &request, |p| job.set_progress(p))?;
+        session.data().coverage = Some(Arc::new(Held { value, lease }));
+        let mut result = serde_json::to_value(summary)?;
+        let mut network = serde_json::to_value(info)?;
+        network["nodes"] = json!(counts);
+        network["sites"] = json!(sites.len());
+        result["network"] = network;
+        Ok(result)
     })
 }
 

@@ -1,13 +1,14 @@
 //! Area coverage: for every grid cell inside the study area, extract the
 //! terrain (+ clutter) profile from the transmitter and evaluate the path
 //! model, antenna pattern and link budget. Cells run in parallel with rayon.
+//! [`run`] maps one site; [`network`] maps the strongest of many transmitters.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::{bail, Context as _};
 use pathless_data::{geodesy, profile, BBox, LatLon, Progress};
-use pathless_rf::antenna::InterpolationMethod;
+use pathless_rf::antenna::{AntennaPattern, InterpolationMethod};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -15,7 +16,8 @@ use crate::antennas::AntennaLibrary;
 use crate::clutter;
 use crate::dataset::{area_polygon, Dataset};
 use crate::link::{clutter_along, terminal_loss};
-use crate::project::{CoverageOutput, LegendEntry, Project};
+use crate::planner::TargetNode;
+use crate::project::{CoverageOutput, CoverageSettings, LegendEntry, Project, Site};
 use crate::propagation::{choose_method, elevation_angle_deg, Method, PathModel};
 use crate::render;
 
@@ -82,6 +84,7 @@ fn in_polygon(poly: &[LatLon], p: LatLon) -> bool {
     inside
 }
 
+#[derive(Default)]
 struct Scratch {
     terrain: Vec<f64>,
     clutter: Vec<f64>,
@@ -89,6 +92,138 @@ struct Scratch {
     heights: Vec<f64>,
     distances: Vec<f64>,
     woodland: clutter::WoodlandScratch,
+}
+
+/// One transmitting station with everything that is the same for every cell.
+struct Transmitter {
+    at: LatLon,
+    height_m: f64,
+    amsl_m: f64,
+    terminal_db: f64,
+    /// Power into the antenna, plus any gain on top of the pattern.
+    power_dbm: f64,
+    pattern: AntennaPattern,
+    azimuth_deg: f64,
+    downtilt_deg: f64,
+    model: PathModel,
+}
+
+/// What every path in one run has in common.
+struct Paths<'a> {
+    project: &'a Project,
+    ds: &'a Dataset,
+    method: Method,
+    itu_clutter: bool,
+}
+
+impl<'a> Paths<'a> {
+    fn new(project: &'a Project, ds: &'a Dataset) -> Self {
+        let f = project.coverage.frequency_mhz;
+        let method = choose_method(project.env.model, f, false);
+        Paths { project, ds, method, itu_clutter: clutter::uses_itu(&project.env, method, f) }
+    }
+
+    fn transmitter(&self, site: &Site, extra_gain_dbi: f64, lib: &AntennaLibrary) -> anyhow::Result<Transmitter> {
+        let (project, ds) = (self.project, self.ds);
+        let cov = &project.coverage;
+        let f = cov.frequency_mhz;
+        let at = LatLon::new(site.lat, site.lon);
+        let height_m = site.antenna_height_m;
+        Ok(Transmitter {
+            at,
+            height_m,
+            amsl_m: ds.elevation_at(site.lat, site.lon).unwrap_or(0.0) + height_m,
+            terminal_db: terminal_loss(project, ds.landcover_at(at), height_m, f),
+            power_dbm: site.tx_power_dbm - site.line_loss_db - site.other_loss_db + extra_gain_dbi,
+            pattern: lib.pattern(site.antenna_id.as_deref(), f)?,
+            azimuth_deg: site.azimuth_deg,
+            downtilt_deg: site.downtilt_deg,
+            model: PathModel::new(&project.env, self.method, f, cov.polarization, height_m, cov.rx_height_m),
+        })
+    }
+
+    /// Path loss to `p`, `d` metres away, and the level an isotropic antenna
+    /// would receive there.
+    fn evaluate(&self, tx: &Transmitter, p: LatLon, d: f64, s: &mut Scratch) -> Option<(f64, f64)> {
+        let (project, ds) = (self.project, self.ds);
+        let cov = &project.coverage;
+        let n = ((d / ds.resolution.approx_pixel_m()).ceil() as usize + 1).clamp(2, MAX_PROFILE_POINTS);
+        let info = profile::terrain_profile_n_into(&mut s.terrain, &ds.dem, tx.at, p, n);
+        if info.all_nodata {
+            return None;
+        }
+        let step = info.step_m;
+        clutter_along(project, ds, tx.at, p, n, step, &mut s.classes, &mut s.clutter);
+        let rx_amsl = s.terrain[n - 1] + cov.rx_height_m;
+        let path_loss = if self.itu_clutter {
+            let h = (tx.height_m, cov.rx_height_m);
+            let c =
+                clutter::itu_clutter_loss(&project.env, &tx.model, &s.terrain, &s.classes, step, h, &mut s.woodland);
+            let raised = tx.model.with_heights(c.height_a_m, c.height_b_m);
+            raised.loss(&s.terrain, &[], step, tx.amsl_m, rx_amsl)?.total_db + c.end_a_db + c.end_b_db + c.woodland_db
+        } else {
+            s.heights.clear();
+            s.heights.extend(s.terrain.iter().zip(&s.clutter).map(|(t, c)| t + c));
+            if self.method == Method::Microwave {
+                s.distances.clear();
+                s.distances.extend((0..n).map(|i| i as f64 * step));
+            }
+            let rx_class = s.classes.get(n - 1).copied().unwrap_or(0);
+            let rx_terminal = terminal_loss(project, rx_class, cov.rx_height_m, cov.frequency_mhz);
+            let loss = tx.model.loss(&s.heights, &s.distances, step, tx.amsl_m, rx_amsl)?;
+            loss.total_db + tx.terminal_db + rx_terminal
+        };
+        let az = geodesy::initial_bearing_deg(tx.at, p);
+        let el = elevation_angle_deg(tx.amsl_m, rx_amsl, d, tx.model.k_factor);
+        let g_tx = tx.pattern.gain_toward(tx.azimuth_deg, tx.downtilt_deg, az, el, InterpolationMethod::Weighted);
+        Some((path_loss, tx.power_dbm + g_tx - path_loss))
+    }
+}
+
+fn check_frequency(cov: &CoverageSettings) -> anyhow::Result<f64> {
+    let f = cov.frequency_mhz;
+    if f.is_nan() || f <= 0.0 {
+        bail!("Set a coverage frequency");
+    }
+    Ok(f)
+}
+
+fn antenna_warning(site: &Site, lib: &AntennaLibrary, f: f64) -> Option<String> {
+    let spec = site.antenna_id.as_deref().and_then(|id| lib.spec(id)).filter(|s| !s.covers(f))?;
+    Some(format!("Antenna '{}' is specified for {:.0}–{:.0} MHz", spec.name, spec.min_mhz, spec.max_mhz))
+}
+
+/// Reports a finished row, about fifty times a run.
+struct Rows<P> {
+    progress: P,
+    done: AtomicUsize,
+    total: usize,
+}
+
+impl<P: Fn(Progress)> Rows<P> {
+    fn start(progress: P, total: usize) -> Self {
+        let rows = Rows { progress, done: AtomicUsize::new(0), total };
+        rows.send(0, "Computing coverage…".into());
+        rows
+    }
+
+    fn send(&self, done: usize, message: String) {
+        (self.progress)(Progress { stage: "coverage".into(), done, total: self.total, bytes: 0, message });
+    }
+
+    fn tick(&self) {
+        let c = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        if c.is_multiple_of((self.total / 50).max(1)) {
+            self.send(c, format!("Computing coverage… row {c} of {}", self.total));
+        }
+    }
+}
+
+/// Columns and rows of `res_m` cells that fill `region`.
+fn grid_size(region: &BBox, res_m: f64) -> (usize, usize) {
+    let w = region.width_deg() * M_PER_DEG_LAT * region.center().lat.to_radians().cos() / res_m;
+    let h = region.height_deg() * M_PER_DEG_LAT / res_m;
+    ((w.ceil() as usize).max(1), (h.ceil() as usize).max(1))
 }
 
 pub fn run(
@@ -101,10 +236,7 @@ pub fn run(
     let cov = &project.coverage;
     let site_id = cov.site_id.as_deref().context("Choose a transmitting site")?;
     let site = project.site(site_id).context("Coverage site not found")?;
-    let f = cov.frequency_mhz;
-    if f.is_nan() || f <= 0.0 {
-        bail!("Set a coverage frequency");
-    }
+    let f = check_frequency(cov)?;
     let tx = LatLon::new(site.lat, site.lon);
     if !ds.contains(tx) {
         bail!("{} is outside the loaded terrain — fetch data again", site.name);
@@ -124,135 +256,44 @@ pub fn run(
     }
 
     // Grid.
-    let lat0 = (region.min_lat + region.max_lat) / 2.0;
     let mut res_m = cov.resolution_m.max(ds.resolution.approx_pixel_m() * 0.5).max(1.0);
-    let cells = |r: f64| {
-        let w = ((region.max_lon - region.min_lon) * M_PER_DEG_LAT * lat0.to_radians().cos() / r).ceil() as usize;
-        let h = ((region.max_lat - region.min_lat) * M_PER_DEG_LAT / r).ceil() as usize;
-        (w.max(1), h.max(1))
-    };
-    let (mut width, mut height) = cells(res_m);
+    let (mut width, mut height) = grid_size(&region, res_m);
     if width * height > MAX_CELLS {
         res_m *= ((width * height) as f64 / MAX_CELLS as f64).sqrt();
-        (width, height) = cells(res_m);
+        (width, height) = grid_size(&region, res_m);
         warnings.push(format!("Grid coarsened to {res_m:.0} m to stay under {} M cells", MAX_CELLS / 1_000_000));
     }
     let dlon = (region.max_lon - region.min_lon) / width as f64;
     let dlat = (region.max_lat - region.min_lat) / height as f64;
 
-    // Models and constants.
-    let method = choose_method(project.env.model, f, false);
-    let model = PathModel::new(&project.env, method, f, cov.polarization, site.antenna_height_m, cov.rx_height_m);
-    let pattern = lib.pattern(site.antenna_id.as_deref(), f)?;
-    if let Some(spec) = site.antenna_id.as_deref().and_then(|id| lib.spec(id)) {
-        if !spec.covers(f) {
-            warnings
-                .push(format!("Antenna '{}' is specified for {:.0}–{:.0} MHz", spec.name, spec.min_mhz, spec.max_mhz));
-        }
-    }
-    let tx_ground = ds.elevation_at(site.lat, site.lon).unwrap_or(0.0);
-    let tx_amsl = tx_ground + site.antenna_height_m;
-    let tx_terminal = terminal_loss(project, ds.landcover_at(tx), site.antenna_height_m, f);
-    let tx_power_after_losses = site.tx_power_dbm - site.line_loss_db - site.other_loss_db;
-    let k = model.k_factor;
-    let pixel_m = ds.resolution.approx_pixel_m();
-    let itu_clutter = clutter::uses_itu(&project.env, method, f);
-    let need_distances = method == Method::Microwave;
-
-    let done = AtomicUsize::new(0);
-    let report_every = (height / 50).max(1);
-    progress(Progress {
-        stage: "coverage".into(),
-        done: 0,
-        total: height,
-        bytes: 0,
-        message: "Computing coverage…".into(),
-    });
+    let paths = Paths::new(project, ds);
+    let from = paths.transmitter(site, 0.0, lib)?;
+    warnings.extend(antenna_warning(site, lib, f));
+    let rows = Rows::start(progress, height);
 
     let mut values = vec![f32::NAN; width * height];
-    values.par_chunks_mut(width).enumerate().for_each_init(
-        || Scratch {
-            terrain: Vec::new(),
-            clutter: Vec::new(),
-            classes: Vec::new(),
-            heights: Vec::new(),
-            distances: Vec::new(),
-            woodland: Default::default(),
-        },
-        |s, (y, row)| {
-            let lat = region.max_lat - (y as f64 + 0.5) * dlat;
-            for (x, out) in row.iter_mut().enumerate() {
-                let p = LatLon::new(lat, region.min_lon + (x as f64 + 0.5) * dlon);
-                if use_poly && !in_polygon(&poly, p) {
-                    continue;
-                }
-                let d = geodesy::haversine_m(tx, p);
-                if d > radius_m || d < 1.0 {
-                    continue;
-                }
-                let n = ((d / pixel_m).ceil() as usize + 1).clamp(2, MAX_PROFILE_POINTS);
-                let info = profile::terrain_profile_n_into(&mut s.terrain, &ds.dem, tx, p, n);
-                if info.all_nodata {
-                    continue;
-                }
-                let step = info.step_m;
-                clutter_along(project, ds, tx, p, n, step, &mut s.classes, &mut s.clutter);
-                let rx_ground = s.terrain[n - 1];
-                let rx_amsl = rx_ground + cov.rx_height_m;
-                let path_loss = if itu_clutter {
-                    let h = (site.antenna_height_m, cov.rx_height_m);
-                    let c = clutter::itu_clutter_loss(
-                        &project.env,
-                        &model,
-                        &s.terrain,
-                        &s.classes,
-                        step,
-                        h,
-                        &mut s.woodland,
-                    );
-                    let raised = model.with_heights(c.height_a_m, c.height_b_m);
-                    raised
-                        .loss(&s.terrain, &[], step, tx_amsl, rx_amsl)
-                        .map(|l| l.total_db + c.end_a_db + c.end_b_db + c.woodland_db)
-                } else {
-                    s.heights.clear();
-                    s.heights.extend(s.terrain.iter().zip(&s.clutter).map(|(t, c)| t + c));
-                    if need_distances {
-                        s.distances.clear();
-                        s.distances.extend((0..n).map(|i| i as f64 * step));
-                    }
-                    let rx_class = s.classes.get(n - 1).copied().unwrap_or(0);
-                    let rx_terminal = terminal_loss(project, rx_class, cov.rx_height_m, f);
-                    model
-                        .loss(&s.heights, &s.distances, step, tx_amsl, rx_amsl)
-                        .map(|l| l.total_db + tx_terminal + rx_terminal)
-                };
-                let Some(path_loss) = path_loss else {
-                    continue;
-                };
-                let az = geodesy::initial_bearing_deg(tx, p);
-                let el = elevation_angle_deg(tx_amsl, rx_amsl, d, k);
-                let g_tx =
-                    pattern.gain_toward(site.azimuth_deg, site.downtilt_deg, az, el, InterpolationMethod::Weighted);
-                let iso_rx = tx_power_after_losses + g_tx - path_loss;
-                *out = match cov.output {
-                    CoverageOutput::RxDbm => iso_rx + cov.rx_gain_dbi - cov.rx_line_loss_db,
-                    CoverageOutput::FieldDbuvm => pathless_rf::budget::field_strength_dbuv_m_from_dbm(iso_rx, f, 0.0),
-                    CoverageOutput::PathLossDb => path_loss,
-                } as f32;
+    values.par_chunks_mut(width).enumerate().for_each_init(Scratch::default, |s, (y, row)| {
+        let lat = region.max_lat - (y as f64 + 0.5) * dlat;
+        for (x, out) in row.iter_mut().enumerate() {
+            let p = LatLon::new(lat, region.min_lon + (x as f64 + 0.5) * dlon);
+            if use_poly && !in_polygon(&poly, p) {
+                continue;
             }
-            let c = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if c.is_multiple_of(report_every) {
-                progress(Progress {
-                    stage: "coverage".into(),
-                    done: c,
-                    total: height,
-                    bytes: 0,
-                    message: format!("Computing coverage… row {c} of {height}"),
-                });
+            let d = geodesy::haversine_m(tx, p);
+            if d > radius_m || d < 1.0 {
+                continue;
             }
-        },
-    );
+            let Some((path_loss, iso_rx)) = paths.evaluate(&from, p, d, s) else {
+                continue;
+            };
+            *out = match cov.output {
+                CoverageOutput::RxDbm => iso_rx + cov.rx_gain_dbi - cov.rx_line_loss_db,
+                CoverageOutput::FieldDbuvm => pathless_rf::budget::field_strength_dbuv_m_from_dbm(iso_rx, f, 0.0),
+                CoverageOutput::PathLossDb => path_loss,
+            } as f32;
+        }
+        rows.tick();
+    });
 
     let higher_is_better = cov.output != CoverageOutput::PathLossDb;
     let (image_data_url, covered) = render::coverage_png(&values, width, height, &cov.legend, higher_is_better)?;
@@ -264,7 +305,7 @@ pub fn run(
         height,
         compute_ms: started.elapsed().as_millis(),
         covered_pct: covered * 100.0,
-        model: method.label().to_string(),
+        model: paths.method.label().to_string(),
         output: cov.output,
         unit: cov.output.unit(),
         legend: cov.legend.clone(),
@@ -273,6 +314,149 @@ pub fn run(
         warnings,
     };
     Ok((grid, summary))
+}
+
+/// Paths [`network`] works out at most; a larger job gets a coarser grid.
+const MAX_NETWORK_PATHS: f64 = 6_000_000.0;
+/// How far the models can come out below free-space loss, dB, with some to spare.
+const BELOW_FREE_SPACE_DB: f64 = 6.0;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInfo {
+    /// Transmitters that were used.
+    pub used: usize,
+    /// Transmitters without loaded terrain, or with values that cannot be used.
+    pub skipped: usize,
+    /// Size of a grid cell, m.
+    pub resolution_m: f64,
+}
+
+/// Where to map, and everything that transmits there.
+pub struct NetworkRequest<'a> {
+    pub area: BBox,
+    /// Largest grid to work out; a finer one is made coarser.
+    pub max_cells: usize,
+    pub sites: &'a [&'a Site],
+    pub nodes: &'a [TargetNode],
+}
+
+/// The strongest received level in the area from any of the transmitters, each
+/// followed out to the coverage radius. Uses the receiver, frequency,
+/// resolution and legend of `project.coverage`; the output is always dBm.
+pub fn network(
+    project: &Project,
+    ds: &Dataset,
+    lib: &AntennaLibrary,
+    request: &NetworkRequest,
+    progress: impl Fn(Progress) + Send + Sync,
+) -> anyhow::Result<(CoverageGrid, CoverageSummary, NetworkInfo)> {
+    let started = Instant::now();
+    let NetworkRequest { area, max_cells, sites, nodes } = *request;
+    let cov = &project.coverage;
+    let f = check_frequency(cov)?;
+    let radius_m = (cov.max_radius_km * 1000.0).max(100.0);
+    let region = area.intersection(&ds.dem.bbox()).context("Coverage area is outside the loaded terrain")?;
+    let paths = Paths::new(project, ds);
+    let mut warnings = Vec::new();
+
+    let known: Vec<Site> = nodes.iter().map(TargetNode::as_site).collect();
+    let all = sites.iter().map(|s| (*s, 0.0)).chain(known.iter().zip(nodes).map(|(s, n)| (s, n.antenna_gain_dbi)));
+    let mut from = Vec::with_capacity(sites.len() + nodes.len());
+    for (site, extra_gain_dbi) in all {
+        let usable = [site.antenna_height_m, site.tx_power_dbm, extra_gain_dbi].iter().all(|v| v.is_finite())
+            && ds.contains(LatLon::new(site.lat, site.lon))
+            && ds.elevation_at(site.lat, site.lon).is_some();
+        if usable {
+            from.push(paths.transmitter(site, extra_gain_dbi, lib)?);
+            warnings.extend(antenna_warning(site, lib, f));
+        }
+    }
+    warnings.dedup();
+    let skipped = sites.len() + nodes.len() - from.len();
+    if from.is_empty() {
+        bail!("No nodes with terrain data are near this area");
+    }
+
+    // Paths at 1 m cells: how much of each transmitter's circle is in the area.
+    let box_m2 =
+        |b: &BBox| b.width_deg() * b.height_deg() * M_PER_DEG_LAT * M_PER_DEG_LAT * b.center().lat.to_radians().cos();
+    let reach_m2: f64 = from
+        .iter()
+        .filter_map(|t| BBox::from_polygon(&[t.at])?.expand_m(radius_m).intersection(&region))
+        .map(|b| box_m2(&b).min(std::f64::consts::PI * radius_m * radius_m))
+        .sum();
+    let asked_m = cov.resolution_m.max(ds.resolution.approx_pixel_m() * 0.5).max(1.0);
+    let coarsest_needed =
+        (reach_m2 / MAX_NETWORK_PATHS).max(box_m2(&region) / max_cells.clamp(1, MAX_CELLS) as f64).sqrt();
+    let resolution_m = asked_m.max(coarsest_needed.ceil());
+    if resolution_m > asked_m {
+        warnings.push(format!(
+            "Grid cells are {resolution_m:.0} m instead of {asked_m:.0} m, because of the size of the area and the number of nodes"
+        ));
+    }
+    let (width, height) = grid_size(&region, resolution_m);
+    let dlon = region.width_deg() / width as f64;
+    let dlat = region.height_deg() / height as f64;
+    let rx_gain = cov.rx_gain_dbi - cov.rx_line_loss_db;
+    let rows = Rows::start(progress, height);
+
+    let mut values = vec![f32::NAN; width * height];
+    values.par_chunks_mut(width).enumerate().for_each_init(
+        || (Scratch::default(), Vec::new()),
+        |(s, near), (y, row)| {
+            let lat = region.max_lat - (y as f64 + 0.5) * dlat;
+            for (x, out) in row.iter_mut().enumerate() {
+                let p = LatLon::new(lat, region.min_lon + (x as f64 + 0.5) * dlon);
+                near.clear();
+                near.extend(from.iter().filter_map(|t| {
+                    // A cheap look at latitude first: most are too far away.
+                    if (t.at.lat - lat).abs() * M_PER_DEG_LAT > radius_m * 1.01 {
+                        return None;
+                    }
+                    let d = geodesy::haversine_m(t.at, p);
+                    let best = t.power_dbm + t.pattern.gain_dbi - t.model.fspl_db(d) + BELOW_FREE_SPACE_DB;
+                    (d <= radius_m && d >= 1.0).then_some((best, d, t))
+                }));
+                near.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+                let mut strongest = f64::NEG_INFINITY;
+                for (best, d, t) in near.iter() {
+                    // Nothing further down the list can beat what was found.
+                    if *best <= strongest {
+                        break;
+                    }
+                    if let Some((_, level)) = paths.evaluate(t, p, *d, s) {
+                        strongest = strongest.max(level);
+                    }
+                }
+                if strongest.is_finite() {
+                    *out = (strongest + rx_gain) as f32;
+                }
+            }
+            rows.tick();
+        },
+    );
+
+    let reached = values.iter().filter(|v| v.is_finite()).count() as f64 / values.len() as f64;
+    let (image_data_url, covered) = render::coverage_png(&values, width, height, &cov.legend, true)?;
+    let grid = CoverageGrid { values, width, height, west: region.min_lon, north: region.max_lat, dlon, dlat };
+    let summary = CoverageSummary {
+        image_data_url,
+        bounds: [region.min_lon, region.min_lat, region.max_lon, region.max_lat],
+        width,
+        height,
+        compute_ms: started.elapsed().as_millis(),
+        // Of the whole area, so places out of range of every node count as gaps.
+        covered_pct: covered * reached * 100.0,
+        model: paths.method.label().to_string(),
+        output: CoverageOutput::RxDbm,
+        unit: CoverageOutput::RxDbm.unit(),
+        legend: cov.legend.clone(),
+        site_id: String::new(),
+        frequency_mhz: f,
+        warnings,
+    };
+    Ok((grid, summary, NetworkInfo { used: from.len(), skipped, resolution_m }))
 }
 
 #[cfg(test)]

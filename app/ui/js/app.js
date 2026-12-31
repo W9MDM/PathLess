@@ -284,12 +284,13 @@ function updateReadout(ll) {
   const base = `${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)}`;
   $('#cursor-readout').textContent = base;
   const seq = ++readoutSeq;
-  if (!hasBackend() || !state.dataStatus) return;
+  // Combined coverage works without loaded terrain.
+  if (!hasBackend() || !(state.dataStatus || state.coverageResult)) return;
   clearTimeout(readoutTimer);
   readoutTimer = setTimeout(async () => {
     try {
       const [elev, cov] = await Promise.all([
-        call('elevation_at', { lat: ll.lat, lon: ll.lng }),
+        state.dataStatus ? call('elevation_at', { lat: ll.lat, lon: ll.lng }) : null,
         state.coverageResult ? call('coverage_value_at', { lat: ll.lat, lon: ll.lng }) : null,
       ]);
       if (seq !== readoutSeq) return;
@@ -952,6 +953,7 @@ function renderCoveragePanel(panel) {
   const lim = cfg?.limits || {};
   panel.innerHTML = `
     <h3>Area coverage</h3>
+    ${networkPlanner() ? '<div class="btnrow"><button id="cov-network">Map all known nodes together</button></div>' : ''}
     ${p.sites.length ? '' : '<p class="note">Add a site first.</p>'}
     <div class="card" id="cov-form">
       ${row('Transmitting site', `<select data-bind="siteId">${p.sites.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>`)}
@@ -1022,9 +1024,23 @@ function renderCoveragePanel(panel) {
   });
   $('#legend-reset', panel).addEventListener('click', () => { c.legend = legendFor(c.output); changed({ map: false, panel: true }); });
   $('#run-coverage', panel).addEventListener('click', runCoverage);
-  $('#clear-coverage', panel)?.addEventListener('click', () => {
-    state.coverageResult = null; mapView.clearCoverage(); renderLegend(); renderPanel();
-  });
+  $('#cov-network', panel)?.addEventListener('click', () => planner.openNetwork());
+  $('#clear-coverage', panel)?.addEventListener('click', () => { clearCoverage(); renderPanel(); });
+}
+
+const networkPlanner = () => planner != null && webConfig()?.limits?.maxPlannerKm != null;
+
+function clearCoverage() {
+  state.coverageResult = null;
+  mapView.clearCoverage();
+  renderLegend();
+}
+
+function showCoverage(r) {
+  state.coverageResult = r;
+  mapView.showCoverage(r.imageDataUrl, r.bounds, $('#ov-opacity').value / 100);
+  $('#ov-coverage').checked = true;
+  renderLegend();
 }
 
 function legendFor(output) {
@@ -1037,10 +1053,7 @@ async function runCoverage() {
   busy('Computing coverage');
   try {
     const r = await call('run_coverage', { project: state.project });
-    state.coverageResult = r;
-    mapView.showCoverage(r.imageDataUrl, r.bounds, $('#ov-opacity').value / 100);
-    $('#ov-coverage').checked = true;
-    renderLegend();
+    showCoverage(r);
     toast(`Coverage done in ${(r.computeMs / 1000).toFixed(1)} s`, 'ok');
   } catch (e) {
     failed('Coverage failed', e, 'Coverage');
@@ -1056,7 +1069,7 @@ function renderLegend() {
   if (!r) { el.classList.add('hidden'); return; }
   el.classList.remove('hidden');
   const higherIsBetter = r.output !== 'pathLossDb';
-  el.innerHTML = `<b>${esc(site(r.siteId)?.name || '')}</b> · ${fmt(r.frequencyMhz, 1)} MHz<br>` +
+  el.innerHTML = `<b>${r.network ? `${esc(r.network.used)} nodes combined` : esc(site(r.siteId)?.name || '')}</b> · ${fmt(r.frequencyMhz, 1)} MHz<br>` +
     r.legend.map((e) => `<div class="lg-row"><span class="sw" style="background:${esc(e.color)}"></span>${higherIsBetter ? '≥' : '≤'} ${esc(e.value)} ${esc(r.unit)}</div>`).join('');
 }
 
@@ -1425,6 +1438,10 @@ async function initWeb(cfg) {
     needsLogin,
     failed,
     open: () => switchTab('planner'),
+    rxLegend: () => (state.project.coverage.output === 'rxDbm' ? state.project.coverage.legend : legendFor('rxDbm')),
+    showCoverage,
+    clearCoverage,
+    coverage: () => state.coverageResult,
     afterRun: async () => {
       if (state.tab === 'planner') renderPanel();
       try { state.dataStatus = await call('data_status'); } catch { /* keep what is known */ }
