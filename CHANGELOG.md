@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.9
+
+For the web version. The desktop app is unchanged.
+
+- Best spots for new nodes, the fourth choice on the Planner tab: finds up to
+  five places in the current view that would cover the most of what the known
+  nodes miss. Each one can be required to link to the network, and the search
+  can count built-up areas only. A found place becomes a site with one click.
+
+Known limits: only high ground is tried, coverage is checked at about 5,000
+places in the view, and ownership, power and access are not known.
+
 ## 0.1.8
 
 - Coax loss: choose the cable, its length in feet and the connectors on the

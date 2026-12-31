@@ -1,5 +1,6 @@
 // Planner tab (web mode): which known nodes a site would reach, how the
-// project's own sites link up, and what all known nodes cover together. The server does the radio work.
+// project's own sites link up, what all known nodes cover together, and where a
+// new node would help most. The server does the radio work.
 
 import { esc, fmt } from './html.js';
 import { nodeListHtml } from './nodes.js';
@@ -94,7 +95,8 @@ const lineSample = ({ color, width, dash }) => `<svg width="34" height="10" aria
  * node catalog, pickDevice(siteId, node), deviceNotes(siteId),
  * call, busy, unbusy, toast, blocked(), needsLogin(), failed(), bind, row, num, opts, keepInRange,
  * defaultFrequency, mapView, open() to show the tab, afterRun(), rxLegend(),
- * showCoverage(result), clearCoverage() and coverage() for the result on the map.
+ * showCoverage(result), clearCoverage(), coverage() for the result on the map and
+ * addSpot(spot, node) to make a site of a found spot.
  */
 export function createPlanner(ctx) {
   const { cfg, row, num, opts } = ctx;
@@ -118,6 +120,15 @@ export function createPlanner(ctx) {
     resolutionM: 100,
     rxHeightM: 1.5,
     rxGainDbi: 2,
+    newDeviceId: null,
+    newHeightM: 10,
+    newGainDbi: 2,
+    newTxPowerDbm: 22,
+    newLossDb: 0,
+    spotCount: '3',
+    marginDb: CLEAR_MARGIN_DB,
+    builtUpOnly: false,
+    mustConnect: true,
   };
   const chosen = new Map(); // node id to the catalog device the visitor says it is
   const picker = { at: null, query: '' }; // open for 'typical', 'site:<id>' or 'node:<id>'
@@ -133,10 +144,17 @@ export function createPlanner(ctx) {
     resolutionM: [cfg.limits.minResolutionM ?? 10, 5000, 100, 'm'],
     rxHeightM: [0.5, 500, 1.5, 'm'],
     rxGainDbi: [-20, 40, 2, 'dBi'],
+    newHeightM: [0.5, 500, 10, 'm'],
+    newGainDbi: [-20, 40, 2, 'dBi'],
+    newTxPowerDbm: [-20, 50, 22, 'dBm'],
+    newLossDb: [0, 60, 0, 'dB'],
+    marginDb: [0, 60, CLEAR_MARGIN_DB, 'dB'],
   };
   let run = null; // the last result with everything it was based on
   let view = null; // table state for that result
   let network = null; // the last combined coverage: { result, used }
+  let spots = null; // the last search for new places: { result, used }
+  let spotMarkers = [];
   let resultMap = null;
 
   const site = (id) => ctx.project().sites.find((s) => s.id === id);
@@ -181,18 +199,76 @@ export function createPlanner(ctx) {
     devices: Object.fromEntries(chosen),
   });
 
-  /** One map of the strongest signal from every known node in view. */
-  async function startNetwork(p, networks) {
-    if (!networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
-    if (await ctx.needsLogin('The planner')) return;
-    const used = structuredClone({ ...form, preset: p, networks });
+  const viewBox = () => {
     const b = ctx.mapView.map.getBounds();
+    return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  };
+  /** The project with the person's radio as the receiver. */
+  function projectForArea() {
     const project = structuredClone(ctx.project());
     Object.assign(project.coverage, {
       frequencyMhz: form.frequencyMhz, rxHeightM: form.rxHeightM, rxGainDbi: form.rxGainDbi, rxLineLossDb: 0,
       maxRadiusKm: form.radiusKm, resolutionM: form.resolutionM, output: 'rxDbm', legend: ctx.rxLegend(),
     });
-    const request = { ...knownNodes(networks), bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], includeSites: form.includeSites };
+    return project;
+  }
+
+  /** Where new nodes would fill the most gaps in the current view. */
+  async function startSpots(p, networks) {
+    if (!networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
+    if (await ctx.needsLogin('The planner')) return;
+    const used = structuredClone({ ...form, preset: p, networks });
+    const project = projectForArea();
+    const request = {
+      ...knownNodes(networks), bbox: viewBox(), includeSites: form.includeSites,
+      radio: { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz },
+      newNode: { antennaHeightM: form.newHeightM, antennaGainDbi: form.newGainDbi - form.newLossDb, txPowerDbm: form.newTxPowerDbm },
+      count: Number(form.spotCount), marginDb: form.marginDb, builtUpOnly: form.builtUpOnly, mustConnect: form.mustConnect,
+    };
+    ctx.busy('Looking for the best places');
+    try {
+      const result = await ctx.call('find_spots', { project, request });
+      await ctx.mapView.ready;
+      ctx.showCoverage(result);
+      spots = { result, used };
+      drawSpots();
+      ctx.toast(result.spots.length ? 'Search finished' : 'No place adds coverage with these settings', result.spots.length ? 'ok' : 'error');
+    } catch (e) {
+      ctx.failed('The search failed', e, 'The planner');
+    } finally {
+      ctx.unbusy();
+      ctx.afterRun();
+    }
+  }
+
+  /** Numbered markers for the found places, while their result is on the map. */
+  function drawSpots() {
+    for (const m of spotMarkers) m.remove();
+    spotMarkers = [];
+    if (!spots || ctx.coverage() !== spots.result) return;
+    spotMarkers = spots.result.spots.map((s, i) => {
+      const el = document.createElement('button');
+      el.className = 'spot-marker';
+      el.style.background = spots.result.colors[i];
+      el.textContent = i + 1;
+      el.setAttribute('aria-label', `Spot ${i + 1}`);
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        form.mode = 'spots';
+        ctx.open();
+        document.querySelector(`#spot-${i}`)?.scrollIntoView({ block: 'center' });
+      });
+      return new maplibregl.Marker({ element: el }).setLngLat([s.lon, s.lat]).addTo(ctx.mapView.map);
+    });
+  }
+
+  /** One map of the strongest signal from every known node in view. */
+  async function startNetwork(p, networks) {
+    if (!networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
+    if (await ctx.needsLogin('The planner')) return;
+    const used = structuredClone({ ...form, preset: p, networks });
+    const project = projectForArea();
+    const request = { ...knownNodes(networks), bbox: viewBox(), includeSites: form.includeSites };
     ctx.busy('Mapping all nodes in view');
     try {
       const result = await ctx.call('network_coverage', { project, request });
@@ -212,7 +288,10 @@ export function createPlanner(ctx) {
     const p = preset();
     if (!p) { ctx.toast('Choose a modem preset first.', 'error'); return; }
     if (ctx.blocked()) return;
-    if (form.mode === 'network') { await startNetwork(p, Object.keys(NETWORKS).filter((n) => form.networks[n])); return; }
+    if (form.mode === 'network' || form.mode === 'spots') {
+      await (form.mode === 'spots' ? startSpots : startNetwork)(p, Object.keys(NETWORKS).filter((n) => form.networks[n]));
+      return;
+    }
     const radio = { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz };
     const reach = form.mode === 'reach';
     const networks = Object.keys(NETWORKS).filter((n) => form.networks[n]);
@@ -280,6 +359,12 @@ export function createPlanner(ctx) {
     picker.query = '';
     if (at.startsWith('site:')) { ctx.pickDevice(at.slice(5), n); return; }
     if (at.startsWith('node:')) { chosen.set(at.slice(5), n.id); start(true); return; }
+    if (at === 'new') {
+      form.newDeviceId = n.id;
+      if (n.txPowerDbm != null) form.newTxPowerDbm = n.txPowerDbm;
+      if (n.stockAntennaGainDbi != null) form.newGainDbi = n.stockAntennaGainDbi;
+      return;
+    }
     form.typicalId = n.id;
     if (n.txPowerDbm != null) form.txPowerDbm = n.txPowerDbm;
     if (n.stockAntennaGainDbi != null) form.antennaGainDbi = n.stockAntennaGainDbi;
@@ -291,7 +376,9 @@ export function createPlanner(ctx) {
     const sites = ctx.project().sites;
     const reach = form.mode === 'reach';
     const mesh = form.mode === 'mesh';
-    const all = form.mode === 'network';
+    const find = form.mode === 'spots';
+    const all = form.mode === 'network' || find;
+    const added = device(form.newDeviceId);
     const typical = device(form.typicalId);
     const ecosystems = [...new Set(ctx.presets().map((x) => x.ecosystem))];
     const presetSelect = `<select data-bind="presetId">${ecosystems.map((e) => `<optgroup label="${esc(e)}">${ctx.presets().filter((x) => x.ecosystem === e)
@@ -302,11 +389,13 @@ export function createPlanner(ctx) {
       <div class="btnrow plan-modes" role="group" aria-label="What to plan">
         <button data-plan="reach" class="${reach ? 'active' : ''}" aria-pressed="${reach}">Nodes a site reaches</button>
         <button data-plan="mesh" class="${mesh ? 'active' : ''}" aria-pressed="${mesh}">Links between my sites</button>
-        <button data-plan="network" class="${all ? 'active' : ''}" aria-pressed="${all}">Coverage of all nodes</button>
+        <button data-plan="network" class="${all && !find ? 'active' : ''}" aria-pressed="${all && !find}">Coverage of all nodes</button>
+        <button data-plan="spots" class="${find ? 'active' : ''}" aria-pressed="${find}">Best spots for new nodes</button>
       </div>
       <div class="card" id="plan-form">
         ${reach ? row('Site', `<select data-bind="siteId">${opts(sites.map((s) => [s.id, s.name]), form.siteId)}</select>`) : ''}
-        ${all ? '<p class="note">Maps the strongest signal from every known node in the current map view, so gaps show. Move and zoom the map to the area you want first.</p>' : ''}
+        ${find ? '<p class="note">Looks for places in the current map view where a new node would cover the most of what the known nodes miss. Move and zoom the map to the area you want first.</p>' : ''}
+        ${all && !find ? '<p class="note">Maps the strongest signal from every known node in the current map view, so gaps show. Move and zoom the map to the area you want first.</p>' : ''}
         ${mesh ? `
           <h4>Sites</h4>${sites.map((s) => `<label class="chk"><input type="checkbox" data-mesh="${esc(s.id)}" ${form.leftOut.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>${siteDevice(s)}`).join('')}` : ''}
         ${reach && site(form.siteId) ? siteDevice(site(form.siteId)) : ''}
@@ -317,9 +406,23 @@ export function createPlanner(ctx) {
         ${row('Frequency', num('frequencyMhz', '0.001', `min="${cfg.freqMinMhz}" max="${cfg.freqMaxMhz}"`), 'MHz')}
         ${all ? `
           ${row('Range of each node', num('radiusKm', 'any', `min="0.5" max="${esc(RANGES.radiusKm[1])}"`), 'km')}
+          ${find ? `
+          <h4>New node</h4>
+          ${ctx.devices() ? `<div class="plan-device"><span class="node-name">${added ? `<b>${esc(added.name)}</b>, ${power(added)}` : 'No device chosen'}</span>
+          ${pickerHtml('new', form.newDeviceId)}</div>` : ''}
+          ${row('Antenna height', num('newHeightM', '0.5'), 'm')}
+          ${row('Antenna gain', num('newGainDbi', '0.5'), 'dBi')}
+          ${row('TX power', num('newTxPowerDbm', '0.5'), 'dBm')}
+          ${row('Cable loss', num('newLossDb', '0.1'), 'dB')}
+          <h4>Search</h4>
+          ${row('Spots to find', `<select data-bind="spotCount">${opts(['1', '2', '3', '4', '5'].map((n) => [n, n]), form.spotCount)}</select>`)}
+          ${row('Safety margin', num('marginDb', '1', 'min="0" max="60"'), 'dB')}
+          <p class="note">How much stronger than the weakest usable signal a place must get to count as covered.</p>
+          <label class="chk"><input type="checkbox" data-bind="mustConnect"> Must link to a known node or an earlier spot</label>
+          <label class="chk"><input type="checkbox" data-bind="builtUpOnly"> Only count built-up areas</label>` : `
           ${row('Grid cell', num('resolutionM', 'any', `min="${esc(RANGES.resolutionM[0])}"`), 'm')}
-          <p class="note">Cells get larger on their own when the area or the number of nodes is large.</p>
-          <h4>Your radio</h4>
+          <p class="note">Cells get larger on their own when the area or the number of nodes is large.</p>`}
+          <h4>${find ? 'Radio of the people to cover' : 'Your radio'}</h4>
           ${row('Height above ground', num('rxHeightM', '0.5'), 'm')}
           ${row('Antenna gain', num('rxGainDbi', '0.5'), 'dBi')}` : `
         ${row('Range to check', num('maxDistanceKm', 'any', `min="1" max="${esc(maxKm)}"`), 'km')}
@@ -339,7 +442,7 @@ export function createPlanner(ctx) {
           ${row('Antenna height', num('antennaHeightM', '0.5'), 'm')}
           ${row('Antenna gain', num('antennaGainDbi', '0.5'), 'dBi')}
           ${row('TX power, unknown hardware', num('txPowerDbm', '0.5'), 'dBm')}`}
-        <div class="btnrow"><button id="plan-run" class="primary" ${(all || sites.length) && p ? '' : 'disabled'}>${all ? 'Map this view' : reach ? 'Check nodes' : 'Check links'}</button></div>
+        <div class="btnrow"><button id="plan-run" class="primary" ${(all || sites.length) && p ? '' : 'disabled'}>${find ? 'Find spots in this view' : all ? 'Map this view' : reach ? 'Check nodes' : 'Check links'}</button></div>
         ${all || sites.length ? '' : '<p class="note">Add a site first.</p>'}
         ${p ? '' : '<p class="note unverified">The modem presets could not be loaded, so the planner cannot run.</p>'}
       </div>`;
@@ -406,6 +509,32 @@ export function createPlanner(ctx) {
       </ul>
       ${list(r.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}
       <div class="btnrow"><button id="plan-clear">Clear results</button></div>`;
+  }
+
+  function renderSpots() {
+    const { result: r, used } = spots;
+    const what = used.builtUpOnly ? 'Built-up area' : 'Land';
+    return `
+      <h3>Best spots</h3>
+      <div class="stats">
+        <div class="stat"><div class="k">${what} covered now</div><div class="v" data-stat="before">${fmt(r.coveredBeforePct, 0)}%</div></div>
+        <div class="stat"><div class="k">With all spots</div><div class="v" data-stat="after">${fmt(r.coveredAfterPct, 0)}%</div></div>
+      </div>
+      ${r.spots.map((s, i) => `<div class="card spot" id="spot-${i}">
+        <b><span class="spot-num" style="background:${esc(r.colors[i])}">${i + 1}</span> Adds ${fmt(s.addedPct, 1)}%, ${fmt(s.addedKm2, 0)} km²</b>
+        <p class="note">${fmt(s.lat, 5)}, ${fmt(s.lon, 5)}, ground at ${fmt(s.groundM, 0)} m. ${s.links
+    ? `Links to ${s.links} nearby: ${s.bestLinks.map((l) => `${esc(plainText(l.name) ?? 'Unnamed node')} (${fmt(l.distanceKm, 1)} km)`).join(', ')}${s.links > s.bestLinks.length ? ' and others' : ''}.`
+    : '<span class="unverified">No link to a known node.</span>'}</p>
+        <div class="btnrow"><button class="small" data-spot-add="${i}">Add as site</button><button class="small" data-spot-show="${i}">Show on map</button></div>
+      </div>`).join('')}
+      <ul class="sources">
+        <li>Each spot counts what the ones before it leave open, so the order matters.</li>
+        <li>Covered means at least ${fmt(r.minLevelDbm, 0)} dBm: ${esc(used.preset.name)} with ${esc(used.marginDb)} dB to spare. Open water is not counted.</li>
+        <li>${esc(r.used)} known nodes were counted, each assumed to be ${esc(used.antennaHeightM)} m high unless it is your own site.</li>
+        <li>The search tries high ground. It does not know who owns a place, or if there is power or a mast.</li>
+      </ul>
+      ${list(r.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}
+      <div class="btnrow"><button id="spots-clear">Clear map</button></div>`;
   }
 
   function assumedCounts(rows) {
@@ -495,13 +624,14 @@ export function createPlanner(ctx) {
     const sites = ctx.project().sites;
     if (!site(form.siteId)) form.siteId = sites[0]?.id ?? null;
     if (!preset()) usePreset(site(form.siteId)?.modemPresetId);
-    panel.innerHTML = `<h3>Planner</h3>${renderForm()}${form.mode === 'network' ? (network && ctx.coverage() === network.result ? renderNetwork() : '') : run ? renderResults() : ''}`;
+    panel.innerHTML = `<h3>Planner</h3>${renderForm()}${form.mode === 'spots' ? (spots && ctx.coverage() === spots.result ? renderSpots() : '') : form.mode === 'network' ? (network && ctx.coverage() === network.result ? renderNetwork() : '') : run ? renderResults() : ''}`;
 
     const again = () => render(panel);
     ctx.bind(panel.querySelector('#plan-form'), form, (key, value) => {
       if (key === 'presetId') usePreset(value);
       if (key === 'siteId' && site(value)?.modemPresetId && site(value).modemPresetId !== form.presetId) usePreset(site(value).modemPresetId);
       if (key === 'txPowerDbm') form.typicalId = null;
+      if (key === 'newTxPowerDbm') form.newDeviceId = null;
       if (RANGES[key]) {
         ctx.keepInRange(form, key, ...RANGES[key]);
         panel.querySelector(`[data-bind="${key}"]`).value = form[key];
@@ -514,7 +644,19 @@ export function createPlanner(ctx) {
     formBox.addEventListener('input', filterList);
     panel.querySelector('#plan-run').addEventListener('click', () => start());
     panel.querySelector('#net-clear')?.addEventListener('click', () => { network = null; ctx.clearCoverage(); again(); });
-    if (!run || form.mode === 'network') return;
+    panel.querySelector('#spots-clear')?.addEventListener('click', () => { spots = null; ctx.clearCoverage(); again(); });
+    for (const b of panel.querySelectorAll('[data-spot-show]')) {
+      b.addEventListener('click', () => { const s = spots.result.spots[+b.dataset.spotShow]; ctx.mapView.map.flyTo({ center: [s.lon, s.lat], zoom: 14 }); });
+    }
+    for (const b of panel.querySelectorAll('[data-spot-add]')) {
+      b.addEventListener('click', () => {
+        const u = spots.used;
+        ctx.addSpot(spots.result.spots[+b.dataset.spotAdd], {
+          device: device(u.newDeviceId), presetId: u.presetId, heightM: u.newHeightM, gainDbi: u.newGainDbi, txPowerDbm: u.newTxPowerDbm, lossDb: u.newLossDb,
+        });
+      });
+    }
+    if (!run || form.mode === 'network' || form.mode === 'spots') return;
     panel.querySelector('#plan-nolink').addEventListener('change', (e) => { view.showNoLink = e.target.checked; drawMap(); });
     panel.querySelector('#plan-clear').addEventListener('click', () => { reset(); again(); });
     panel.querySelector('#plan-table').addEventListener('input', filterList);
@@ -563,7 +705,8 @@ export function createPlanner(ctx) {
   }
 
   function reset() {
-    run = view = network = null;
+    run = view = network = spots = null;
+    drawSpots();
     drawMap();
   }
 
@@ -572,7 +715,7 @@ export function createPlanner(ctx) {
     ctx.open();
   }
 
-  return { render, reset, openNetwork, projectChanged: drawMap };
+  return { render, reset, openNetwork, coverageChanged: drawSpots, projectChanged: drawMap };
 }
 
 const fieldName = (f) => FIELD_NAMES[f] ?? plainText(f) ?? 'other';

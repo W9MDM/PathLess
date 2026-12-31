@@ -86,6 +86,11 @@ receiver, frequency, radius, resolution and legend from the project's coverage
 settings, whose output must be `rxDbm`. Large jobs get a coarser grid; the result's
 `network` object says how many nodes were used and the cell size.
 
+`find_spots` takes the same area and nodes, plus `radio`, `newNode` (height, gain
+with cable loss taken off, power), `count` (1 to 5), `marginDb`, `mustConnect` and
+`builtUpOnly`. It returns the places in order, what each adds, their links, and an
+image of what is covered now and by each spot.
+
 ## Fill the cache ahead of time
 
 ```sh
@@ -99,7 +104,7 @@ clear the cache in the admin page while it runs.
 
 Each desktop command is `POST /api/<command>` with the same JSON arguments and
 result; failures are `{"error": "..."}`. `fetch_data`, `run_coverage`, `plan_reach`,
-`plan_mesh` and `network_coverage` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
+`plan_mesh`, `network_coverage` and `find_spots` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
 admin login. Visitors are told apart by a cookie, and their terrain, coverage and
 imported antennas live in memory until they go idle or the server restarts.
 

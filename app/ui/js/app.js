@@ -293,7 +293,7 @@ function updateReadout(ll) {
     try {
       const [elev, cov] = await Promise.all([
         state.dataStatus ? call('elevation_at', { lat: ll.lat, lon: ll.lng }) : null,
-        state.coverageResult ? call('coverage_value_at', { lat: ll.lat, lon: ll.lng }) : null,
+        state.coverageResult && !state.coverageResult.spots ? call('coverage_value_at', { lat: ll.lat, lon: ll.lng }) : null,
       ]);
       if (seq !== readoutSeq) return;
       let txt = base;
@@ -755,6 +755,23 @@ async function pickNode(s, node) {
   changed({ panel: ['sites', 'planner'].includes(state.tab) });
 }
 
+/** Make a site of a place the planner found, with the node that was assumed there. */
+async function addSpot(spot, { device, presetId, heightM, gainDbi, txPowerDbm, lossDb }) {
+  if (!allowPoint({ lat: spot.lat, lng: spot.lon }) || siteLimitReached()) return;
+  const s = newWebSite(spot.lat, spot.lon, state.project.sites.length);
+  s.modemPresetId = presetId;
+  state.project.sites.push(s);
+  state.selectedSite = s.id;
+  if (device) await pickNode(s, device);
+  Object.assign(s, { antennaHeightM: heightM, txPowerDbm, lineLossDb: lossDb, coax: null });
+  const note = await stockAntenna({ stockAntennaGainDbi: gainDbi });
+  if (note.antennaId) s.antennaId = note.antennaId;
+  switchTab('sites');
+  changed({ panel: true });
+  refreshGroundElevations();
+  if (!note.antennaId) toast(`Choose an antenna with about ${gainDbi} dBi for ${s.name}.`, 'error');
+}
+
 let omniGains = null;
 async function stockAntenna(node) {
   const gain = node.stockAntennaGainDbi;
@@ -1040,6 +1057,7 @@ function clearCoverage() {
   state.coverageResult = null;
   mapView.clearCoverage();
   renderLegend();
+  planner?.coverageChanged();
 }
 
 function showCoverage(r) {
@@ -1047,6 +1065,7 @@ function showCoverage(r) {
   mapView.showCoverage(r.imageDataUrl, r.bounds, $('#ov-opacity').value / 100);
   $('#ov-coverage').checked = true;
   renderLegend();
+  planner?.coverageChanged();
 }
 
 function legendFor(output) {
@@ -1074,6 +1093,11 @@ function renderLegend() {
   const r = state.coverageResult;
   if (!r) { el.classList.add('hidden'); return; }
   el.classList.remove('hidden');
+  if (r.spots) {
+    const line = (color, text) => `<div class="lg-row"><span class="sw" style="background:${esc(color)}"></span>${text}</div>`;
+    el.innerHTML = '<b>Best spots</b>' + line(r.coveredColor, 'Covered now') + r.spots.map((s, i) => line(r.colors[i], `Added by spot ${i + 1}`)).join('');
+    return;
+  }
   const higherIsBetter = r.output !== 'pathLossDb';
   el.innerHTML = `<b>${r.network ? `${esc(r.network.used)} nodes combined` : esc(site(r.siteId)?.name || '')}</b> · ${fmt(r.frequencyMhz, 1)} MHz<br>` +
     r.legend.map((e) => `<div class="lg-row"><span class="sw" style="background:${esc(e.color)}"></span>${higherIsBetter ? '≥' : '≤'} ${esc(e.value)} ${esc(r.unit)}</div>`).join('');
@@ -1448,6 +1472,7 @@ async function initWeb(cfg) {
     showCoverage,
     clearCoverage,
     coverage: () => state.coverageResult,
+    addSpot,
     afterRun: async () => {
       if (state.tab === 'planner') renderPanel();
       try { state.dataStatus = await call('data_status'); } catch { /* keep what is known */ }
