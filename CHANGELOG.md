@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.4
+
+PathLess now runs in a browser. The desktop app keeps working as before.
+
+- Web server (`crates/pathless-web`) with separate visitor sessions, a job queue
+  for downloads and coverage, and limits on area, resolution and memory.
+- The web version accepts 902 to 928 MHz only, enforced by the server.
+- It covers Indiana and 50 km around it by default. An admin page changes the
+  region and the limits, and stays off until a password is set.
+- `prefetch` command to download terrain for the whole region ahead of time.
+- Projects are saved to and opened from the visitor's own computer.
+- Mesh node picker for sites. The node catalog is still empty in this version.
+- New generic 900 MHz omnis: 0, 2, 5 and 8 dBi.
+
+Known limitation: predictions through trees and towns are too pessimistic,
+because land cover is treated as solid. See the accuracy notes in the README.
+
 ## 0.1.3
 
 First step toward a browser version for 900 MHz LoRa mesh planning. These are

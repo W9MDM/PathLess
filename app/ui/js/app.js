@@ -199,7 +199,7 @@ const mapView = new MapView($('#map'), {
         return;
       }
       const s = (webConfig() ? newWebSite : newSite)(ll.lat, ll.lng, state.project.sites.length);
-      if (state.catalog.length) s.antennaId = state.catalog.find((a) => a.category === 'Omni')?.id || null;
+      if (state.catalog.length) s.antennaId = state.catalog.find((a) => (webConfig() ? a.id === 'omni-900-2dbi' : a.category === 'Omni'))?.id || null;
       state.project.sites.push(s);
       state.selectedSite = s.id;
       setMode('none');

@@ -5,11 +5,12 @@ members = [
     "crates/pathless-rf",
     "crates/pathless-data",
     "crates/pathless-engine",
+    "crates/pathless-web",
     "app/src-tauri",
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/n9tax/PathLess"

@@ -245,6 +245,30 @@
     "notes": "ITU-R F.1336-5 omnidirectional pattern; elevation beamwidth from 107.6*10^(-G/10)."
   },
   {
+    "id": "omni-900-0dbi",
+    "name": "Omni 0 dBi stub, 900 MHz 880-960 MHz",
+    "category": "Omni",
+    "min_mhz": 880,
+    "max_mhz": 960,
+    "kind": {
+      "type": "omni",
+      "gain_dbi": 0.0
+    },
+    "notes": "Generic small stock antenna (stub or chip). ITU-R F.1336-5 omnidirectional pattern; elevation beamwidth from 107.6*10^(-G/10)."
+  },
+  {
+    "id": "omni-900-2dbi",
+    "name": "Omni 2 dBi whip, 900 MHz 880-960 MHz",
+    "category": "Omni",
+    "min_mhz": 880,
+    "max_mhz": 960,
+    "kind": {
+      "type": "omni",
+      "gain_dbi": 2.0
+    },
+    "notes": "Generic small stock whip. ITU-R F.1336-5 omnidirectional pattern; elevation beamwidth from 107.6*10^(-G/10)."
+  },
+  {
     "id": "omni-900-3dbi",
     "name": "Omni 3 dBi, 900 MHz 880-960 MHz",
     "category": "Omni",
@@ -257,6 +281,18 @@
     "notes": "ITU-R F.1336-5 omnidirectional pattern; elevation beamwidth from 107.6*10^(-G/10)."
   },
   {
+    "id": "omni-900-5dbi",
+    "name": "Omni 5 dBi, 900 MHz 880-960 MHz",
+    "category": "Omni",
+    "min_mhz": 880,
+    "max_mhz": 960,
+    "kind": {
+      "type": "omni",
+      "gain_dbi": 5.0
+    },
+    "notes": "ITU-R F.1336-5 omnidirectional pattern; elevation beamwidth from 107.6*10^(-G/10)."
+  },
+  {
     "id": "omni-900-6dbi",
     "name": "Omni 6 dBi, 900 MHz 880-960 MHz",
     "category": "Omni",
@@ -265,6 +301,18 @@
     "kind": {
       "type": "omni",
       "gain_dbi": 6.0
+    },
+    "notes": "ITU-R F.1336-5 omnidirectional pattern; elevation beamwidth from 107.6*10^(-G/10)."
+  },
+  {
+    "id": "omni-900-8dbi",
+    "name": "Omni 8 dBi, 900 MHz 880-960 MHz",
+    "category": "Omni",
+    "min_mhz": 880,
+    "max_mhz": 960,
+    "kind": {
+      "type": "omni",
+      "gain_dbi": 8.0
     },
     "notes": "ITU-R F.1336-5 omnidirectional pattern; elevation beamwidth from 107.6*10^(-G/10)."
   },

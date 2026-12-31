@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PathLess admin</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 15px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+    [hidden] { display: none !important; }
+    .field { display: grid; grid-template-columns: 1fr 12rem; gap: .25rem 1rem; align-items: center; margin: .5rem 0; }
+    input:not([type=checkbox]) { font: inherit; width: 100%; box-sizing: border-box; padding: .35rem .5rem; }
+    fieldset { margin: 1rem 0; border: 1px solid #8886; border-radius: 6px; }
+    #dem label { margin-right: 1rem; }
+    button { font: inherit; padding: .4rem .9rem; margin: .25rem .25rem .25rem 0; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    td, th { text-align: left; padding: .25rem .5rem .25rem 0; border-top: 1px solid #8883; overflow-wrap: anywhere; }
+    #message { min-height: 1.5em; font-weight: 600; }
+    @media (max-width: 30rem) { .field { grid-template-columns: 1fr; } }
+  </style>
+  <script type="module" src="/admin/admin.js"></script>
+</head>
+<body>
+  <h1>PathLess admin</h1>
+  <p id="message" role="status"></p>
+  <p id="disabled" hidden>Admin is off. Set a password on the server with <code>pathless-web set-admin-password</code>, then reload this page.</p>
+  <form id="login" hidden>
+    <label class="field">Password <input id="password" type="password" autocomplete="current-password" required></label>
+    <button>Log in</button>
+  </form>
+  <div id="main" hidden>
+    <p id="usage"></p>
+    <p>
+      <button id="clear" type="button">Clear terrain cache</button>
+      <button id="logout" type="button">Log out</button>
+    </p>
+    <h2>Settings</h2>
+    <p>Limits apply to new requests as soon as you save. The 902 to 928 MHz band is fixed.</p>
+    <form id="settings">
+      <fieldset id="region">
+        <legend>Region</legend>
+        <label><input type="checkbox" name="enabled"> Only allow work inside this region</label>
+        <label class="field">Name <input name="name" maxlength="100" required></label>
+        <label class="field">West (degrees) <input type="number" name="west" step="any" required></label>
+        <label class="field">South (degrees) <input type="number" name="south" step="any" required></label>
+        <label class="field">East (degrees) <input type="number" name="east" step="any" required></label>
+        <label class="field">North (degrees) <input type="number" name="north" step="any" required></label>
+        <label class="field">Margin around it (km) <input type="number" name="bufferKm" step="any" min="0" required></label>
+      </fieldset>
+      <div id="fields"></div>
+      <fieldset id="dem"><legend>Terrain resolutions offered</legend></fieldset>
+      <button>Save settings</button>
+    </form>
+    <h2>Recent activity (UTC)</h2>
+    <table><thead><tr><th>Time</th><th>Action</th><th>Detail</th></tr></thead><tbody id="audit"></tbody></table>
+  </div>
+</body>
+</html>

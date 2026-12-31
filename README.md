@@ -35,7 +35,7 @@ licensed microwave backhaul.
   model, 3-D antenna pattern gain (azimuth and mechanical tilt), NLCD clutter
   heights along the path and ITU-R P.2108 terminal clutter loss. Shown as
   received level, field strength or path loss with an editable legend.
-- **Antennas**: 93 built-in generic omnis, sectors, panels, yagis and dishes
+- **Antennas**: 97 built-in generic omnis, sectors, panels, yagis and dishes
   from VHF to 86 GHz (patterns from ITU-R F.1336 / F.699 / F.1245), plus
   MSI / Planet pattern file import for vendor antennas.
 - **Projects**: save and open projects as JSON; the current project autosaves.
@@ -102,6 +102,13 @@ glibc and won't install on older systems; release builds are made on
 Ubuntu 22.04 by the [release workflow](.github/workflows/release.yml), which
 runs when a `v*` tag is pushed.
 
+## Running in a browser
+
+`crates/pathless-web` serves the same UI and engine to many visitors at once. It
+is for planning 900 MHz LoRa mesh sites: only 902 to 928 MHz is accepted, and by
+default only sites in and around Indiana, which an admin page can change. See
+[its README](crates/pathless-web/README.md) to run it.
+
 ## Project layout
 
 | Path | What |
@@ -110,6 +117,7 @@ runs when a `v*` tag is pushed.
 | `crates/pathless-rf` | ITU-R models, diffraction, link budget, antenna patterns and catalog |
 | `crates/pathless-data` | Data sources (3DEP, NLCD), tile planning, cache, GeoTIFF decode, profiles |
 | `crates/pathless-engine` | Project model, link analysis, coverage engine, rendering |
+| `crates/pathless-web` | Web server for 900 MHz LoRa mesh planning in a browser |
 | `app/src-tauri` | Tauri desktop shell (IPC commands) |
 | `app/ui` | Map UI: plain ES modules + vendored MapLibre GL JS (no Node build step) |
 | `packaging/arch` | PKGBUILD for Arch-based distributions |
@@ -123,6 +131,10 @@ runs when a `v*` tag is pushed.
   obstructed paths. In **Auto** mode, links at 3 GHz and above use the
   microwave method and everything else (including all coverage) uses ITM;
   the link results show which model was used.
+- Land cover counts as solid ground at its full height along the path, although
+  trees and houses let some 900 MHz signal through. With low antennas in or near
+  trees and towns, real links are often much better than predicted. Turn off
+  **Use NLCD clutter** to see the bare-terrain result as the other extreme.
 - Microwave multipath uses ITU-R P.530-17 with a user-entered refractivity
   gradient (dN1). Rain uses the P.837-1 rain zones or a custom R0.01.
 - NLCD 2021 is used for the contiguous US, 2016 for Alaska, and 2001 for

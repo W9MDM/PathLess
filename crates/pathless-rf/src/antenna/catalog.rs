@@ -242,6 +242,11 @@ mod tests {
         let g = find_spec(&cat, "grid-2g4-0.9m").unwrap().pattern_at(2450.0);
         assert!((g.gain_dbi - 24.0).abs() < 1.0, "{}", g.gain_dbi);
         assert!(find_spec(&cat, "dish-5g-0.6m").unwrap().covers(5800.0));
+        for g in [0, 2, 3, 5, 6, 8] {
+            let o = find_spec(&cat, &format!("omni-900-{g}dbi")).unwrap();
+            assert!(o.covers(902.0) && o.covers(928.0));
+            assert_eq!(o.pattern_at(906.875).gain_dbi, f64::from(g));
+        }
     }
 
     #[test]

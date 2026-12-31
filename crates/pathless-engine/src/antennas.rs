@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use pathless_rf::antenna::{builtin_catalog, load_catalog_from_dir, AntennaPattern, AntennaSpec};
+use pathless_rf::antenna::{builtin_catalog, load_catalog_from_dir, spec_from_pattern, AntennaPattern, AntennaSpec};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -17,6 +17,20 @@ pub struct AntennaSummary {
     pub notes: String,
     /// "builtin" or "user".
     pub source: &'static str,
+}
+
+impl From<&AntennaSpec> for AntennaSummary {
+    fn from(s: &AntennaSpec) -> Self {
+        AntennaSummary {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            category: s.category.clone(),
+            min_mhz: s.min_mhz,
+            max_mhz: s.max_mhz,
+            notes: s.notes.clone(),
+            source: if s.id.starts_with("user:") { "user" } else { "builtin" },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -42,18 +56,7 @@ impl AntennaLibrary {
     }
 
     pub fn list(&self) -> Vec<AntennaSummary> {
-        self.specs
-            .iter()
-            .map(|s| AntennaSummary {
-                id: s.id.clone(),
-                name: s.name.clone(),
-                category: s.category.clone(),
-                min_mhz: s.min_mhz,
-                max_mhz: s.max_mhz,
-                notes: s.notes.clone(),
-                source: if s.id.starts_with("user:") { "user" } else { "builtin" },
-            })
-            .collect()
+        self.specs.iter().map(AntennaSummary::from).collect()
     }
 
     pub fn spec(&self, id: &str) -> Option<&AntennaSpec> {
@@ -83,5 +86,53 @@ impl AntennaLibrary {
             .into_iter()
             .find(|a| a.id == id)
             .with_context(|| format!("Imported pattern '{id}' not found after reload"))
+    }
+
+    /// Add an MSI/Planet pattern from text, in memory only. A pattern with the
+    /// same file stem is replaced.
+    pub fn import_str(&mut self, file_name: &str, text: &str) -> anyhow::Result<AntennaSummary> {
+        let base = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
+        let stem = Path::new(base).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        if stem.is_empty() {
+            anyhow::bail!("Invalid file name");
+        }
+        let mut pattern = AntennaPattern::from_msi_str(text).with_context(|| format!("Parsing {base}"))?;
+        pattern.validate()?;
+        if !pattern.gain_dbi.is_finite() || !pattern.frequency_mhz.is_finite() {
+            anyhow::bail!("Parsing {base}: gain and frequency must be finite numbers");
+        }
+        if pattern.name.is_empty() {
+            pattern.name = stem.clone();
+        }
+        let spec = spec_from_pattern(format!("user:{stem}"), pattern);
+        let summary = AntennaSummary::from(&spec);
+        match self.specs.iter_mut().find(|s| s.id == spec.id) {
+            Some(existing) => *existing = spec,
+            None => self.specs.push(spec),
+        }
+        Ok(summary)
+    }
+
+    /// Number of user patterns in the library.
+    pub fn user_count(&self) -> usize {
+        self.specs.iter().filter(|s| s.id.starts_with("user:")).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_from_text_stays_in_memory() {
+        let mut lib = AntennaLibrary::load(None).unwrap();
+        let text = lib.pattern(Some("yagi-900-6el"), 915.0).unwrap().to_msi_string();
+        let a = lib.import_str("../../etc/My Yagi.msi", &text).unwrap();
+        assert_eq!((a.id.as_str(), a.source), ("user:My Yagi", "user"));
+        lib.import_str("My Yagi.msi", &text).unwrap();
+        assert_eq!(lib.user_count(), 1);
+        assert!((lib.pattern(Some("user:My Yagi"), 915.0).unwrap().gain_dbi - 10.0).abs() < 1e-3);
+        assert!(lib.import_str("x.msi", "not a pattern").is_err());
+        assert!(lib.import_str("", &text).is_err());
     }
 }

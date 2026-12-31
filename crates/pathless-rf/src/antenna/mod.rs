@@ -20,7 +20,7 @@ pub mod msi;
 
 use serde::{Deserialize, Serialize};
 
-pub use catalog::{builtin_catalog, load_catalog_from_dir, AntennaKind, AntennaSpec, CatalogLoad};
+pub use catalog::{builtin_catalog, load_catalog_from_dir, spec_from_pattern, AntennaKind, AntennaSpec, CatalogLoad};
 pub use generators::{DishEnvelope, DishParams, OmniParams, SectorParams, SidelobeEnvelope, YagiParams};
 pub use msi::{GainUnit, MsiParseOptions};
 

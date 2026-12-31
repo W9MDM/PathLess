@@ -80,7 +80,11 @@ pub struct DataPlan {
 }
 
 pub fn plan(dm: &DataManager, project: &Project) -> anyhow::Result<DataPlan> {
-    let bbox = data_area(project)?;
+    Ok(plan_area(dm, project, data_area(project)?))
+}
+
+/// [`plan`] for a given box, for callers that restrict where data may be loaded.
+pub fn plan_area(dm: &DataManager, project: &Project, bbox: BBox) -> DataPlan {
     let res = dem_resolution(project.data.dem_resolution);
     let elev = dm.plan_elevation(&bbox, res);
     let mut warnings = Vec::new();
@@ -94,13 +98,13 @@ pub fn plan(dm: &DataManager, project: &Project) -> anyhow::Result<DataPlan> {
         ));
     }
     let lc = project.data.use_clutter.then(|| dm.plan_landcover(&bbox));
-    Ok(DataPlan {
+    DataPlan {
         bbox,
         area_km2: bbox.area_km2(),
         elevation: (&elev).into(),
         landcover: lc.as_ref().map(Into::into),
         warnings,
-    })
+    }
 }
 
 /// Loaded terrain (and optionally land cover) for the project's data area.
@@ -135,7 +139,16 @@ pub async fn fetch(
     project: &Project,
     progress: impl Fn(Progress) + Send + Sync + Clone,
 ) -> anyhow::Result<Dataset> {
-    let bbox = data_area(project)?;
+    fetch_area(dm, project, data_area(project)?, progress).await
+}
+
+/// [`fetch`] for a given box, for callers that restrict where data may be loaded.
+pub async fn fetch_area(
+    dm: &DataManager,
+    project: &Project,
+    bbox: BBox,
+    progress: impl Fn(Progress) + Send + Sync + Clone,
+) -> anyhow::Result<Dataset> {
     let res = dem_resolution(project.data.dem_resolution);
     let dem = dm.fetch_elevation(&bbox, res, progress.clone()).await?;
     if dem.min_max().is_none() {

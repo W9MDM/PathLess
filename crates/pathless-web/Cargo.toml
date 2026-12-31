@@ -1,0 +1,31 @@
+[package]
+name = "pathless-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "HTTP server for PathLess, limited to the 902 to 928 MHz ISM band"
+
+[dependencies]
+pathless-engine = { path = "../pathless-engine" }
+pathless-rf = { path = "../pathless-rf" }
+pathless-data = { path = "../pathless-data" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rayon.workspace = true
+tracing-subscriber = "0.3"
+axum = "0.8"
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+clap = { version = "4", features = ["derive"] }
+# "bundled" compiles SQLite in, so the binary has no library to install on the VM.
+rusqlite = { version = "0.37", features = ["bundled"] }
+argon2 = { version = "0.5", features = ["std"] }
+getrandom = "0.3"
+subtle = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
