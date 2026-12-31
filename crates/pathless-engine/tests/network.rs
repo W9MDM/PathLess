@@ -43,10 +43,15 @@ fn surface(ds: &Dataset) -> Surface {
     Surface { height_m, building_pct: Some(building_pct) }
 }
 
+fn measured() -> Dataset {
+    let ds = dataset();
+    Dataset { surface: Some(surface(&ds)), ..ds }
+}
+
 fn project(resolution_m: f64, radius_km: f64) -> Project {
     serde_json::from_value(json!({
         "name": "t",
-        "data": {"demResolution": "arcSec1", "useClutter": true},
+        "data": {"demResolution": "arcSec1", "useClutter": true, "useSurface": true},
         "env": {"climate": "continentalTemperate", "n0": 301, "ground": "average", "epsilon": 15, "sigma": 0.005,
                 "kFactor": 1.3333, "timePct": 50, "locationPct": 50, "situationPct": 50, "variability": "accidental",
                 "model": "auto", "clutterHeights": {"41": 15}, "terminalClutterLoss": true},
@@ -134,7 +139,16 @@ fn mixed_nodes() -> Vec<TargetNode> {
 
 #[test]
 fn both_directions_match_brute_force() {
-    let (ds, lib, p) = (dataset(), AntennaLibrary::load(None).unwrap(), project(300.0, 12.0));
+    check_both_directions(dataset());
+}
+
+#[test]
+fn both_directions_match_brute_force_with_measured_heights() {
+    check_both_directions(measured());
+}
+
+fn check_both_directions(ds: Dataset) {
+    let (lib, p) = (AntennaLibrary::load(None).unwrap(), project(300.0, 12.0));
     let area = BBox::new(-87.2, 41.42, -87.0, 41.58);
     let map = |n: &[TargetNode]| coverage::network(&p, &ds, &lib, &request(area, &[], n), |_| {}).unwrap().0;
     let nodes = mixed_nodes();
@@ -163,7 +177,17 @@ fn both_directions_match_brute_force() {
 
 #[test]
 fn directions_agree_with_the_planner() {
-    let (ds, lib, mut p) = (dataset(), AntennaLibrary::load(None).unwrap(), project(300.0, 12.0));
+    check_against_planner(dataset(), 1.0);
+}
+
+#[test]
+fn directions_agree_with_the_planner_with_measured_heights() {
+    // ITM itself differs by up to about a dB between the two directions of a rare path.
+    check_against_planner(measured(), 1.5);
+}
+
+fn check_against_planner(ds: Dataset, most_db: f64) {
+    let (lib, mut p) = (AntennaLibrary::load(None).unwrap(), project(300.0, 12.0));
     let area = BBox::new(-87.2, 41.42, -87.0, 41.58);
     let node = [node(1, 41.5, -87.1, 30.0)];
     let map = |d| coverage::network(&p, &ds, &lib, &request(area, &[], &facing(&node, d)), |_| {}).unwrap().0;
@@ -179,7 +203,7 @@ fn directions_agree_with_the_planner() {
         rx_sensitivity_dbm: -200.0,
         ..p.sites[0].clone()
     };
-    let mut checked = 0;
+    let (mut checked, mut apart) = (0, 0);
     for i in (0..grids[0].values.len()).step_by(97).filter(|&i| grids[0].values[i].is_finite()) {
         let g = &grids[0];
         let lat = g.north - ((i / g.width) as f64 + 0.5) * g.dlat;
@@ -198,11 +222,12 @@ fn directions_agree_with_the_planner() {
         let limit = -114.0206 - 17.5;
         for (grid, want) in grids.iter().zip([down, up, link.margin_db + limit]) {
             let got = f64::from(grid.values[i]);
-            assert!((got - want).abs() < 1.0, "cell {i}: {got}, planner {want}");
+            assert!((got - want).abs() < most_db, "cell {i}: {got}, planner {want}");
+            apart += usize::from((got - want).abs() > 0.5);
         }
         checked += 1;
     }
-    assert!(checked > 10, "{checked}");
+    assert!(checked > 10 && apart * 20 <= checked * 3, "{apart} of {checked}");
 }
 
 #[test]

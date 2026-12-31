@@ -109,7 +109,7 @@ pub fn obstacle(height_m: f64, building_pct: Option<u8>, class: u8) -> Obstacle 
 
 /// The surface to use with this project, if any is loaded and wanted.
 pub fn wanted<'a>(project: &Project, ds: &'a Dataset) -> Option<&'a crate::dataset::Surface> {
-    ds.surface.as_ref().filter(|_| project.data.use_clutter)
+    ds.surface.as_ref().filter(|_| project.data.use_clutter && project.data.use_surface)
 }
 
 /// Obstacles at the `n` points from `a` to `b`. Empty when nothing on the path

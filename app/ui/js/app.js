@@ -434,8 +434,8 @@ function renderProjectPanel(panel) {
     <div class="card">
       ${row('Elevation resolution', `<select data-bind="data.demResolution">${opts(dems, p.data.demResolution)}</select>`)}
       ${row('Use NLCD clutter', '<input type="checkbox" data-bind="data.useClutter">')}
-      ${webConfig()?.surface === false ? '' : `${row('Measured trees and buildings', '<input type="checkbox" data-bind="data.useSurface">')}
-      <p class="note">Heights measured from the air in summer 2025, in Indiana only. Elsewhere the typical height for the land cover is used.
+      ${webConfig()?.surface === false ? '' : `${row('Measured trees and buildings (experimental)', '<input type="checkbox" data-bind="data.useSurface">')}
+      <p class="note">Heights measured from the air in summer 2025, in Indiana only. Results show less reach in towns and woods, take longer, and have not been checked against real signals. Fetch data again after changing this.
       Source: <a href="https://www.indianamap.org" target="_blank" rel="noopener noreferrer">Indiana Geographic Information Office</a>, building outlines also by the Polis Center.</p>`}
       <div class="btnrow">
         <button id="plan-data">Check what's needed</button>
@@ -985,7 +985,7 @@ function openDrawer(r) {
       ${L.itmDb != null ? `<tr><td>Longley-Rice (ITM)${L.itmMode ? ` · ${esc(L.itmMode)}` : ''}</td><td class="num">${fmt(L.itmDb)} dB</td></tr>` : ''}
       ${L.diffractionDb != null ? `<tr><td>Diffraction (P.526 Δ-Bullington)</td><td class="num">${fmt(L.diffractionDb)} dB</td></tr>` : ''}
       <tr><td>Atmospheric gases (P.676)</td><td class="num">${fmt(L.gasDb, 2)} dB</td></tr>
-      ${L.clutterDb ? `<tr><td>Land cover loss (P.2108, P.833)</td><td class="num">${fmt(L.clutterDb)} dB</td></tr>` : ''}
+      ${L.clutterDb ? `<tr><td>Tree and building loss (P.2108, P.833)</td><td class="num">${fmt(L.clutterDb)} dB</td></tr>` : ''}
       <tr class="total"><td>Total used</td><td class="num">${fmt(L.totalDb)} dB</td></tr>
     </table>
     <h4>Link budget A → B</h4><table class="kv">${b(r.budgetAB)}</table>

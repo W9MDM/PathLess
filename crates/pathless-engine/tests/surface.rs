@@ -77,7 +77,7 @@ fn project(b: LatLon, heights: (f64, f64), model: ClutterModel) -> Project {
     };
     serde_json::from_value(json!({
         "name": "t",
-        "data": {"demResolution": "arcSec1", "useClutter": true},
+        "data": {"demResolution": "arcSec1", "useClutter": true, "useSurface": true},
         "env": {"climate": "continentalTemperate", "n0": 301, "ground": "average", "epsilon": 15, "sigma": 0.005,
                 "kFactor": 1.3333, "timePct": 50, "locationPct": 50, "situationPct": 50, "variability": "accidental",
                 "model": "auto", "clutterHeights": {"22": 6, "23": 10, "24": 20, "41": 15, "82": 1},
