@@ -33,7 +33,7 @@ pub mod types;
 pub use grid::{DemResolution, PixelWindow, TileGrid};
 pub use http::USER_AGENT;
 pub use manager::{
-    DataKind, DataManager, Progress, TilePlan, TileRequest, DEFAULT_CONCURRENCY, DEFAULT_MAX_MOSAIC_PIXELS,
+    DataKind, DataManager, Partial, Progress, TilePlan, TileRequest, DEFAULT_CONCURRENCY, DEFAULT_MAX_MOSAIC_PIXELS,
 };
 pub use profile::{Profile, ProfileInfo};
 pub use sources::{ElevationSource, LandCoverSource};
@@ -48,6 +48,8 @@ pub enum Error {
     Http(String),
     #[error("data service error: {0}")]
     Service(String),
+    #[error("{0} asked us to slow down (HTTP 429)")]
+    RateLimited(String),
     #[error("decode error: {0}")]
     Decode(String),
     #[error("cache error: {0}")]

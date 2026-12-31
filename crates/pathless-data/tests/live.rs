@@ -184,3 +184,41 @@ async fn live_alaska_hawaii_landcover_and_dem() {
     }
     let _ = std::fs::remove_dir_all(m.cache_dir());
 }
+
+/// Needs the state's servers: two 1/3 arc-second tiles. Prints how tall things are.
+#[tokio::test]
+#[ignore = "network"]
+async fn live_indiana_surface_and_buildings() {
+    let m = manager("indiana");
+    for (name, lon, lat, mid) in
+        [("Indianapolis", -86.16, 39.77, 2.0..20.0), ("Deam forest", -86.38, 39.02, 20.0..32.0)]
+    {
+        let area = BBox::new(lon - 0.01, lat - 0.01, lon + 0.01, lat + 0.01);
+        let res = DemResolution::ArcSecThird;
+        let t0 = std::time::Instant::now();
+        let dem = m.fetch_elevation(&area, res, |_| {}).await.unwrap();
+        let top = m
+            .fetch_surface(&area, res, |p| println!("  {} {}/{} {} B", p.stage, p.done, p.total, p.bytes))
+            .await
+            .unwrap();
+        let b = m
+            .fetch_buildings(&area, res, |p| println!("  {} {}/{} {} B", p.stage, p.done, p.total, p.bytes))
+            .await
+            .unwrap();
+        let size = |p: pathless_data::TilePlan| std::fs::metadata(&p.tiles[0].path).unwrap().len();
+        let mut h: Vec<f32> =
+            top.raster.data.iter().zip(&dem.data).map(|(t, g)| t - g).filter(|v| !v.is_nan()).collect();
+        h.sort_by(f32::total_cmp);
+        let at = |q: f64| h[(h.len() as f64 * q) as usize];
+        let covered = b.raster.data.iter().map(|v| f64::from(*v)).sum::<f64>() / b.raster.data.len() as f64;
+        println!(
+            "{name}: {:.1?}, {} cells, heights 5/50/95 % {:.1} {:.1} {:.1} m, buildings {covered:.1} %, on disk {} + {} B",
+            t0.elapsed(), h.len(), at(0.05), at(0.5), at(0.95), size(m.plan_surface(&area, res)), size(m.plan_buildings(&area, res))
+        );
+        assert!(mid.contains(&at(0.5)), "{name}: {}", at(0.5));
+    }
+    let lake = BBox::new(-87.2, 41.70, -87.19, 41.71);
+    let r = m.fetch_surface(&lake, DemResolution::ArcSecNinth, |_| {}).await.unwrap();
+    println!("lake: {} of {} cells known", r.raster.data.len() - r.raster.nodata_count(), r.raster.data.len());
+    let _ = std::fs::remove_dir_all(m.cache_dir());
+}

@@ -110,6 +110,7 @@ async function load() {
     }));
     return label;
   }));
+  $('surface').checked = o.settings.surfaceEnabled;
   $('dem').querySelectorAll('label').forEach((l) => l.remove());
   for (const [key, name] of DEM) {
     const label = document.createElement('label');
@@ -138,6 +139,7 @@ on('settings', 'submit', async () => {
   settings.nodeLayersEnabled = $('node-settings').querySelector('[name=nodeLayersEnabled]').checked;
   settings.nodeFeedUrl = $('node-settings').querySelector('[name=nodeFeedUrl]').value.trim();
   for (const i of $('fields').querySelectorAll('input')) settings[i.name] = Number(i.value);
+  settings.surfaceEnabled = $('surface').checked;
   settings.demResolutions = [...$('dem').querySelectorAll('input:checked')].map((i) => i.value);
   await call('admin/settings', { settings });
   await load();

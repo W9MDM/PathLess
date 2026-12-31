@@ -216,6 +216,48 @@ async fn whole_flow_and_session_isolation() {
 }
 
 #[tokio::test]
+async fn measured_heights_are_loaded_counted_and_can_be_switched_off() {
+    let s = Server::new();
+    fill_cache(&s.dir);
+    let dm = DataManager::new(Some(s.dir.join("cache"))).unwrap();
+    let area = BBox::new(-87.35, 41.5, -87.05, 41.75);
+    let grid = DemResolution::ArcSec1.grid();
+    for t in dm.plan_surface(&area, DemResolution::ArcSec1).tiles {
+        let h = cache::TileHeader::new("f32", &t.source, grid, t.tx, t.ty);
+        let data = vec![209.0f32; (t.width * t.height) as usize];
+        cache::write_atomic(&t.path, &cache::encode_f32(h, &data).unwrap()).unwrap();
+    }
+    for t in dm.plan_buildings(&area, DemResolution::ArcSec1).tiles {
+        let h = cache::TileHeader::new("u8", &t.source, grid, t.tx, t.ty);
+        let data = vec![20u8; (t.width * t.height) as usize];
+        cache::write_atomic(&t.path, &cache::encode_u8(h, &data, 0).unwrap()).unwrap();
+    }
+    let me = s.new_session().await;
+    let load = async |use_surface: bool| {
+        let mut p = project();
+        p["data"]["useSurface"] = json!(use_surface);
+        let plan = s.post("plan_data", &me, json!({"project": p})).await.body;
+        let job = s.finish(&s.post("fetch_data", &me, json!({"project": p})).await, &me).await;
+        assert_eq!(job["state"], "done", "{job}");
+        (plan, job["result"].clone(), s.state.memory.used())
+    };
+    let (plan, without, small) = load(false).await;
+    assert!(plan["surface"].is_null() && without["surface"].is_null());
+    let (plan, with, large) = load(true).await;
+    assert_eq!((&plan["surface"]["toDownload"], &plan["buildings"]["toDownload"]), (&json!(0), &json!(0)));
+    assert_eq!(with["surface"], json!({"knownPct": 100.0, "tallestM": 9.0, "buildings": true}));
+    assert!(with["warnings"].is_null());
+    let cells = with["elevation"]["width"].as_u64().unwrap() * with["elevation"]["height"].as_u64().unwrap();
+    assert_eq!(large - small, cells * 5);
+
+    assert_eq!(s.post("web_config", "", json!({})).await.body["surface"], true);
+    s.state.store.save(Settings { surface_enabled: false, ..Settings::default() }).unwrap();
+    let (plan, off, _) = load(true).await;
+    assert!(plan["surface"].is_null() && off["surface"].is_null() && off["warnings"].is_null());
+    assert_eq!(s.post("web_config", "", json!({})).await.body["surface"], false);
+}
+
+#[tokio::test]
 async fn band_lock_on_every_path() {
     let s = Server::new();
     let me = s.new_session().await;

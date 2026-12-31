@@ -214,6 +214,7 @@ async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Respo
             "loginRequired": discord::policy(&state.store),
             "user": discord::login_name(&state, &headers).map(|name| json!({ "name": name })),
         },
+        "surface": s.surface_enabled,
         "limits": {
             "maxAreaKm2": s.max_area_km2,
             "maxRadiusKm": s.max_radius_km,
@@ -232,7 +233,8 @@ async fn node_catalog() -> Response {
     ([(header::CONTENT_TYPE, "application/json")], NODE_CATALOG).into_response()
 }
 
-async fn plan_data(State(state): Shared, ApiJson(a): ApiJson<ProjectArgs>) -> ApiResult<Json<DataPlan>> {
+async fn plan_data(State(state): Shared, ApiJson(mut a): ApiJson<ProjectArgs>) -> ApiResult<Json<DataPlan>> {
+    a.project.data.use_surface &= state.store.get().surface_enabled;
     let area = check_project(&state, &a.project)?;
     let dm = state.data();
     let mut plan = short(&state, move || dataset::plan_area(&dm, &a.project, area.bbox)).await?;
@@ -278,16 +280,20 @@ async fn fetch_work(
     bbox: BBox,
     progress: impl Fn(Progress) + Send + Sync + Clone,
 ) -> anyhow::Result<Value> {
-    let held = load_terrain(state, session, project, bbox, true, progress).await?;
-    let status = held.value.status();
+    let (held, notes) = load_terrain(state, session, project, bbox, true, progress).await?;
+    let mut status = serde_json::to_value(held.value.status())?;
+    if !notes.is_empty() {
+        status["warnings"] = json!(notes);
+    }
     let mut d = session.data();
     d.dataset = Some(Arc::new(held));
     d.coverage = None;
-    Ok(serde_json::to_value(status)?)
+    Ok(status)
 }
 
 /// Download what is missing and build the terrain for a box, within the time
 /// and memory limits. `replaces` says it takes the place of what is loaded.
+/// Also returns a note for each optional part that could not be had.
 pub(crate) async fn load_terrain(
     state: &Arc<AppState>,
     session: &Arc<Session>,
@@ -295,22 +301,28 @@ pub(crate) async fn load_terrain(
     bbox: BBox,
     replaces: bool,
     progress: impl Fn(Progress) + Send + Sync + Clone,
-) -> anyhow::Result<Held<Dataset>> {
+) -> anyhow::Result<(Held<Dataset>, Vec<String>)> {
     let settings = state.store.get();
+    let mut project = project.clone();
+    project.data.use_surface &= settings.surface_enabled;
     let _gate = state.cache_gate.read().await;
     let dm = state.data();
-    let plan = dataset::plan_area(&dm, project, bbox);
+    let plan = dataset::plan_area(&dm, &project, bbox);
     if plan.elevation.total_pixels > settings.max_mosaic_pixels {
         anyhow::bail!("{}", plan.warnings.join(". "));
     }
-    let bytes = plan.elevation.total_pixels * 4 + plan.landcover.map_or(0, |l| l.total_pixels);
+    let bytes = plan.elevation.total_pixels * 4
+        + plan.landcover.map_or(0, |l| l.total_pixels)
+        + plan.surface.map_or(0, |s| s.total_pixels * 4)
+        + plan.buildings.map_or(0, |b| b.total_pixels);
     let limit = settings.max_memory_mb * 1_000_000;
     let lease = state.sessions.reserve(&state.memory, session, replaces, bytes, limit).map_err(anyhow::Error::msg)?;
     let time_limit = Duration::from_secs(settings.fetch_timeout_minutes * 60);
-    let value = tokio::time::timeout(time_limit, dataset::fetch_area(&dm, project, bbox, progress))
-        .await
-        .map_err(|_| anyhow::anyhow!("The download took too long. Finished tiles were kept, so try again"))??;
-    Ok(Held { value, lease })
+    let (value, notes) =
+        tokio::time::timeout(time_limit, dataset::load_area(&dm, &project, bbox, progress))
+            .await
+            .map_err(|_| anyhow::anyhow!("The download took too long. Finished tiles were kept, so try again"))??;
+    Ok((Held { value, lease }, notes))
 }
 
 const NO_TERRAIN: &str = "No terrain loaded. Fetch data first";

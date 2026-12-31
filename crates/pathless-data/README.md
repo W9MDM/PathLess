@@ -30,6 +30,8 @@ in release builds.
 | Kind | Source | Endpoint | Coverage |
 |------|--------|----------|----------|
 | Elevation | USGS 3DEP | `elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage` | US, AK, HI, PR/VI, Guam, Am. Samoa |
+| Surface height | Indiana 2025 leaf-on DSM | `di-ingov.img.arcgis.com/.../Indiana_2025_LeafOn_DSM/ImageServer/exportImage` | Indiana |
+| Buildings | IndianaMap footprints 2016-2020 and 2025 | `gisdata.in.gov/server/rest/services/Hosted/.../FeatureServer/0/query` | Indiana |
 | Land cover | NLCD (MRLC) | `www.mrlc.gov/geoserver/ows` WCS 2.0.1 `GetCoverage` | CONUS 2021, AK 2016, HI 2001, PR 2001 |
 
 **3DEP.** One `exportImage` request is made per cache tile, using `bboxSR=imageSR=4326`.
@@ -49,6 +51,22 @@ envelope intersects the tile is queried, and the first non-zero class wins. A ti
 completely outside a coverage gets HTTP 404 `InvalidSubsetting`, which is treated as
 nodata. In 2026-10, MRLC's WCS publishes no per-year land cover newer than 2021. Annual
 NLCD is only available there as change summaries (`Annual_NLCD_Smy_LndCov_*`).
+
+**Indiana surface model.** Elevations of whatever is visible from the air, in US survey
+feet above NAVD88 (the datum of 3DEP), matched from summer 2025 photographs. CC0. Water and
+some smooth fields are voids (NaN). The server's own 10 m pixels are point samples, 2 to
+5 m off the cell average in woods and towns, so tiles are fetched at twice the pitch as
+whole feet and averaged. Against the average of 1.1 m samples that leaves about 0.8 m rms
+in suburbs, 1.1 m in forest and 2.8 m among downtown towers, without bias. A cached value
+is the mean over the cell in metres, to 0.125 m. Subtract the elevation to get a height.
+
+**Indiana buildings.** Both footprint layers are read page by page (2000 at a time) and
+kept as the percentage of each cell they cover. Overlaps count once. The 2025 layer covers
+the central third of the state and the lake shore and adds newer buildings.
+
+A 1 arc-second tile of either is built from the 1/3 arc-second tiles when those are cached.
+These layers stop after 2 failed tiles, after 5 minutes, or at the first HTTP 429, and
+return what they have.
 
 **Politeness.** All requests from one manager share a limit of 4 concurrent HTTP
 requests. The User-Agent is `PathLess/0.1 (RF path analysis)`. Requests time out after
@@ -95,6 +113,8 @@ fits, from `DemResolution::finest_within`. Resolution is never coarsened silentl
   3dep/19s/  ...
   3dep/1m/   ...
   nlcd/1s/   n39.75000_w105.50000.bin
+  in-dsm25/13s/      n39.75000_w086.25000.bin
+  in-buildings/13s/  n39.75000_w086.25000.bin
 ```
 
 Each file is named after the tile's south-west corner. It contains `b"PLTILE1\n"`, a u32
@@ -108,7 +128,7 @@ and then a zlib payload:
 A tile with no valid data is written header-only (`empty: true`, about 300 B). Writes are
 atomic: a temp file, then fsync, then rename. A corrupt tile found while building a
 mosaic is deleted and reported, so the next fetch downloads it again. `clear_cache()`
-removes only the `3dep/` and `nlcd/` directories.
+removes only the directories listed above.
 
 Tiles never expire. If a source's content changes (for example a new NLCD year), bump
 the cache directory name (`LandCoverSource::id()` or the resolution id) so old tiles are
