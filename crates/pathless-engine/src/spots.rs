@@ -28,9 +28,9 @@ const NEAREST_NODES: usize = 40;
 /// A spot has to add at least this share of the counted places.
 const MIN_GAIN: f64 = 0.0025;
 const LISTED_LINKS: usize = 3;
-const COVERED: &str = "#8fb8de";
+pub(crate) const COVERED: &str = "#8fb8de";
 const COLORS: [&str; MAX_SPOTS] = ["#e69f00", "#009e73", "#cc79a7", "#d55e00", "#f0e442"];
-const WATER: u8 = 11;
+pub(crate) const WATER: u8 = 11;
 
 /// The node to place. Cable loss is part of the gain.
 #[derive(Debug, Clone, Copy, Deserialize)]

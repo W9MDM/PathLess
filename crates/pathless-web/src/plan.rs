@@ -9,6 +9,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use pathless_data::{geodesy, BBox, LatLon, Progress};
+use pathless_engine::compare::{self, Direction};
 use pathless_engine::coverage::{self, NetworkRequest};
 use pathless_engine::dataset::{self, Dataset};
 use pathless_engine::lora::Modem;
@@ -454,19 +455,80 @@ impl NetworkArea {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkCoverage {
+    #[serde(flatten)]
+    network: NetworkArea,
+    /// Who has to hear whom. Without it, the person only listens.
+    #[serde(default)]
+    person: Option<Person>,
+    /// Show what the project's sites add to the known nodes.
+    #[serde(default)]
+    compare: Option<Compare>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Person {
+    direction: Direction,
+    tx_power_dbm: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Compare {
+    /// Empty means every site.
+    #[serde(default)]
+    site_ids: Vec<String>,
+    radio: RadioSettings,
+    margin_db: f64,
+}
+
+impl NetworkCoverage {
+    fn check(&self, project: &Project) -> Result<(), String> {
+        if project.coverage.output != CoverageOutput::RxDbm {
+            return Err("Combined coverage only shows received level".into());
+        }
+        if let Some(p) = &self.person {
+            validate::range("Your transmit power (dBm)", p.tx_power_dbm, -50.0, 80.0)?;
+        }
+        if let Some(c) = &self.compare {
+            Modem { sf: c.radio.sf, bw_khz: c.radio.bw_khz }.validate().map_err(|e| e.to_string())?;
+            validate::range("Safety margin (dB)", c.margin_db, 0.0, 60.0)?;
+            if c.site_ids.iter().any(|id| project.site(id).is_none()) {
+                return Err("Unknown site".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Coverage of all known nodes together: the strongest signal at each place.
 /// The receiver, frequency, distance, resolution and legend are the project's
 /// coverage settings.
 pub async fn network_coverage(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    ApiJson(Args { project, request }): ApiJson<Args<NetworkArea>>,
+    ApiJson(Args { project, request: mut r }): ApiJson<Args<NetworkCoverage>>,
 ) -> ApiResult<Response> {
     let s = state.store.get();
-    if project.coverage.output != CoverageOutput::RxDbm {
-        return Err(ApiError::bad("Combined coverage only shows received level"));
+    r.check(&project).map_err(ApiError::bad)?;
+    r.network.include_sites |= r.compare.is_some();
+    let Network { area, counts, mut sites, mut targets, terrain, notes } = r.network.gather(&state, project).await?;
+    if let Some(c) = &r.compare {
+        sites.retain(|s| c.site_ids.is_empty() || c.site_ids.contains(&s.id));
+        if sites.is_empty() {
+            return Err(ApiError::bad("None of the chosen sites is in or near this area. Move the map to your sites"));
+        }
     }
-    let Network { area, counts, sites, targets, terrain, notes } = request.gather(&state, project).await?;
+    if let Some(p) = r.person {
+        for power in
+            sites.iter_mut().map(|s| &mut s.tx_power_dbm).chain(targets.iter_mut().map(|t| &mut t.tx_power_dbm))
+        {
+            *power = p.direction.power_dbm(*power, p.tx_power_dbm);
+        }
+    }
     if targets.is_empty() && sites.is_empty() {
         return Err(ApiError::bad(
             "No nodes are in or near this area. Move the map, or include nodes heard longer ago",
@@ -476,20 +538,41 @@ pub async fn network_coverage(
     let antennas = library(&state, &headers);
     let app = state.clone();
     submit(&state, &headers, Kind::Coverage, terrain, notes, move |project, ds, job, session| {
-        // 4 bytes a cell for the grid and about as much for the image.
+        // 4 bytes a cell for the grid and about as much for the image; a
+        // comparison holds two of each.
         let asked = area.area_km2() * 1.1e6 / project.coverage.resolution_m.powi(2);
-        let bytes = asked.min(max_cells as f64) as u64 * 8;
+        let bytes = asked.min(max_cells as f64) as u64 * if r.compare.is_some() { 16 } else { 8 };
         let limit = app.store.get().max_memory_mb * 1_000_000;
         let lease = app.sessions.reserve(&app.memory, session, false, bytes, limit).map_err(anyhow::Error::msg)?;
         let site_refs: Vec<_> = sites.iter().collect();
-        let request = NetworkRequest { area, max_cells, sites: &site_refs, nodes: &targets };
-        let (value, summary, info) = coverage::network(project, ds, &antennas, &request, |p| job.set_progress(p))?;
+        let progress = |p| job.set_progress(p);
+        let (value, summary, info, comparison) = if let Some(c) = &r.compare {
+            let (value, summary, info, comparison) = compare::compare(
+                project,
+                ds,
+                &antennas,
+                (area, max_cells),
+                &site_refs,
+                &targets,
+                &c.radio,
+                c.margin_db,
+                progress,
+            )?;
+            (value, summary, info, Some(comparison))
+        } else {
+            let request = NetworkRequest { area, max_cells, sites: &site_refs, nodes: &targets };
+            let (value, summary, info) = coverage::network(project, ds, &antennas, &request, progress)?;
+            (value, summary, info, None)
+        };
         session.data().coverage = Some(Arc::new(Held { value, lease }));
         let mut result = serde_json::to_value(summary)?;
         let mut network = serde_json::to_value(info)?;
         network["nodes"] = json!(counts);
         network["sites"] = json!(sites.len());
         result["network"] = network;
+        if let Some(c) = comparison {
+            result["compare"] = serde_json::to_value(c)?;
+        }
         Ok(result)
     })
 }

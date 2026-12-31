@@ -142,6 +142,67 @@ async fn combined_coverage_maps_every_node_near_the_area() {
     assert_eq!(info["nodes"], json!({"meshtastic": 0, "meshcore": 1}));
 }
 
+#[tokio::test]
+async fn combined_coverage_faces_both_ways_and_compares() {
+    let s = with_nodes().await;
+    let me = s.new_session().await;
+    let at = json!({"lat": 41.61, "lon": -87.21});
+    let level = async |change: fn(&mut Value, &mut Value)| {
+        let only_one = |p: &mut Value, r: &mut Value| {
+            r["maxAgeDays"] = json!(2);
+            r["networks"] = json!(["meshtastic"]);
+            change(p, r);
+        };
+        let job = s.finish(&s.post("network_coverage", &me, network(only_one)).await, &me).await;
+        assert_eq!(job["state"], "done", "{job}");
+        let value = s.post("coverage_value_at", &me, at.clone()).await.body.as_f64().unwrap();
+        (value, job["result"].clone())
+    };
+    // The only node sends with 20 dBm.
+    let (hear, plain) = level(|_, _| {}).await;
+    assert!(plain.get("compare").is_none());
+    let (same, _) = level(|_, r| r["person"] = json!({"direction": "hear", "txPowerDbm": 14})).await;
+    let (heard, _) = level(|_, r| r["person"] = json!({"direction": "heard", "txPowerDbm": 27})).await;
+    let (both, _) = level(|_, r| r["person"] = json!({"direction": "both", "txPowerDbm": 27})).await;
+    let (weak, _) = level(|_, r| r["person"] = json!({"direction": "both", "txPowerDbm": 14})).await;
+    assert_eq!((same, both), (hear, hear));
+    assert!((heard - hear - 7.0).abs() < 0.01 && (hear - weak - 6.0).abs() < 0.01, "{hear} {heard} {weak}");
+
+    let (_, r) = level(|_, r| r["compare"] = json!({"radio": radio(906.875), "marginDb": 30})).await;
+    let (c, pct) = (&r["compare"], |k: &str| r["compare"][k].as_f64().unwrap());
+    assert_eq!((&r["network"]["used"], &r["network"]["sites"]), (&json!(3), &json!(2)), "{r}");
+    assert!(pct("beforePct") <= pct("afterPct") && pct("countedKm2") > 50.0, "{c}");
+    assert!((pct("minLevelDbm") + 101.5206).abs() < 0.01);
+    let one = |_: &mut Value, r: &mut Value| {
+        r["compare"] = json!({"radio": radio(906.875), "marginDb": 30, "siteIds": ["b"]});
+    };
+    assert_eq!(level(one).await.1["network"]["sites"], 1);
+
+    type Change = fn(&mut Value, &mut Value);
+    let bad: [(Change, &str); 6] = [
+        (|_, r| r["person"] = json!({"direction": "both", "txPowerDbm": 500}), "transmit power"),
+        (|_, r| r["person"] = json!({"direction": "sideways", "txPowerDbm": 20}), "sideways"),
+        (|_, r| r["compare"] = json!({"radio": radio(906.875), "marginDb": -1}), "margin"),
+        (
+            |_, r| r["compare"] = json!({"radio": {"frequencyMhz": 906.875, "sf": 20, "bwKhz": 250}, "marginDb": 1}),
+            "preading",
+        ),
+        (|_, r| r["compare"] = json!({"radio": radio(906.875), "marginDb": 1, "siteIds": ["nope"]}), "Unknown site"),
+        (
+            |_, r| {
+                r["compare"] = json!({"radio": radio(906.875), "marginDb": 1});
+                r["bbox"] = json!([-86.0, 38.5, -85.9, 38.6]);
+            },
+            "None of the chosen sites",
+        ),
+    ];
+    for (change, text) in bad {
+        let r = s.post("network_coverage", "", network(change)).await;
+        assert!(r.status.is_client_error(), "{text}: {}", r.status);
+        assert!(r.error().contains(text), "{} / {text}", r.error());
+    }
+}
+
 fn spots(change: impl FnOnce(&mut Value)) -> Value {
     network(|_, r| {
         r["radio"] = radio(906.875);
