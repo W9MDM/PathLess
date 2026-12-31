@@ -4,6 +4,7 @@
 
 pub mod antennas;
 pub mod clutter;
+pub mod coax;
 pub mod coverage;
 pub mod dataset;
 pub mod link;

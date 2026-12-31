@@ -13,6 +13,7 @@ import {
 } from './web.js';
 import { bandCatalog, nodeListHtml, presetsFor, sensitivityFor, safeSources, closestOmni } from './nodes.js';
 import { esc, fmt } from './html.js';
+import { renderCoax, withCoax } from './coax.js';
 import { NETWORKS, initNodeLayers, matchHardware, plainText } from './layers.js';
 import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
 import { createPlanner } from './planner.js';
@@ -61,6 +62,7 @@ function migrate(p) {
     data: { ...base.data, ...(p.data || {}) },
     env: { ...base.env, ...(p.env || {}), clutterHeights: { ...DEFAULT_CLUTTER_HEIGHTS, ...(p.env?.clutterHeights || {}) } },
     coverage: { ...base.coverage, ...(p.coverage || {}) },
+    sites: (p.sites || []).map(withCoax),
   };
 }
 function changed({ map = true, panel = false } = {}) {
@@ -533,7 +535,7 @@ function renderSitesPanel(panel) {
         <h4>Radio</h4>
         ${row('Tx power', num('txPowerDbm', '0.5'), 'dBm')}
         <div class="row"><label></label><span class="note" id="tx-watts">${dbmToW(s.txPowerDbm).toPrecision(3)} W</span></div>
-        ${row('Line loss (cable + connectors)', num('lineLossDb', '0.1'), 'dB')}
+        <div id="coax-box"></div>
         ${row('Other losses', num('otherLossDb', '0.1'), 'dB')}
         ${row('Rx sensitivity', num('rxSensitivityDbm', '0.5'), 'dBm')}
         ${row('Color', '<input type="color" data-bind="color">')}
@@ -570,6 +572,10 @@ function renderSitesPanel(panel) {
     if (key === 'lat' || key === 'lon') refreshGroundElevations();
     invalidateLinks(s.id);
     changed({ panel: key === 'name' || key === 'color' });
+  });
+  const atSite = [...p.links.filter((l) => l.siteA === s.id || l.siteB === s.id), ...(p.coverage.siteId === s.id ? [p.coverage] : [])];
+  renderCoax($('#coax-box', form), s, {
+    row, offBand: atSite.some((x) => !(x.frequencyMhz >= 902 && x.frequencyMhz <= 928)), onChange: () => { invalidateLinks(s.id); changed(); },
   });
   $('#site-antenna', panel).addEventListener('change', (e) => { s.antennaId = e.target.value || null; invalidateLinks(s.id); changed(); });
   $('#site-delete', panel).addEventListener('click', () => {

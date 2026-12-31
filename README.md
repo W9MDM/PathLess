@@ -38,6 +38,10 @@ licensed microwave backhaul.
 - **Antennas**: 97 built-in generic omnis, sectors, panels, yagis and dishes
   from VHF to 86 GHz (patterns from ITU-R F.1336 / F.699 / F.1245), plus
   MSI / Planet pattern file import for vendor antennas.
+- **Coax loss**: pick the cable, its length in feet and the connectors, and the
+  line loss is worked out for 915 MHz from the maker's datasheet. It counts when
+  sending and when receiving. Figures and their sources are in
+  `app/ui/js/coax-data.js`. For other bands, type the loss yourself.
 - **Projects**: save and open projects as JSON; the current project autosaves.
 
 ## Install

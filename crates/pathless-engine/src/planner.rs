@@ -537,6 +537,7 @@ pub fn reach(
                 downtilt_deg: 0.0,
                 tx_power_dbm: t.tx_power_dbm,
                 line_loss_db: 0.0,
+                coax: None,
                 other_loss_db: 0.0,
                 rx_sensitivity_dbm: t.rx_sensitivity_dbm.unwrap_or(0.0),
             };

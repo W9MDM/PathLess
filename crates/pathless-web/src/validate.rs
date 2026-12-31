@@ -96,6 +96,9 @@ pub fn project(p: &Project, s: &Settings) -> Check {
         range("Downtilt", site.downtilt_deg, -90.0, 90.0)?;
         range("Transmit power", site.tx_power_dbm, -100.0, 100.0)?;
         range("Line loss", site.line_loss_db, -100.0, 200.0)?;
+        if let Some(coax) = &site.coax {
+            coax.check(site.line_loss_db).map_err(|e| format!("Site '{}': {e}", site.name))?;
+        }
         range("Other loss", site.other_loss_db, -100.0, 200.0)?;
         range("Receiver sensitivity", site.rx_sensitivity_dbm, -200.0, 50.0)?;
     }
@@ -228,6 +231,7 @@ pub fn coverage_cells(p: &Project, s: &Settings) -> f64 {
 pub(crate) mod tests {
     use super::*;
     use crate::settings::Region;
+    use pathless_engine::coax::CoaxRun;
     use pathless_engine::project::DemChoice;
     use serde_json::json;
 
@@ -265,6 +269,18 @@ pub(crate) mod tests {
         coverage(p, &s)
     }
 
+    fn lmr400(length_ft: f64) -> CoaxRun {
+        CoaxRun { cable: "lmr-400".into(), length_ft, connectors: 2, connector_loss_db: 0.1 }
+    }
+
+    #[test]
+    fn coax_with_its_own_line_loss_passes() {
+        let mut p = sample();
+        p.sites[0].coax = Some(lmr400(50.0));
+        p.sites[0].line_loss_db = 2.17;
+        all(&p).unwrap();
+    }
+
     #[test]
     fn band_edges() {
         for ok in [902.0, 906.875, 915.0, 928.0] {
@@ -298,6 +314,8 @@ pub(crate) mod tests {
             ("latitude", |p| p.sites[0].lat = 91.0),
             ("infinite longitude", |p| p.sites[0].lon = f64::INFINITY),
             ("NaN corner", |p| p.area = vec![[f64::NAN, 41.6]; 3]),
+            ("line loss other than the cable's", |p| p.sites[0].coax = Some(lmr400(50.0))),
+            ("cable length", |p| p.sites[0].coax = Some(lmr400(-50.0))),
             ("power", |p| p.sites[0].tx_power_dbm = f64::NAN),
         ];
         for (name, change) in bad {

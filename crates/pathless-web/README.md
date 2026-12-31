@@ -95,3 +95,8 @@ result; failures are `{"error": "..."}`. `fetch_data`, `run_coverage`, `plan_rea
 and `plan_mesh` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
 admin login. Visitors are told apart by a cookie, and their terrain, coverage and
 imported antennas live in memory until they go idle or the server restarts.
+
+A site may carry `coax` (`cable`, `lengthFt`, `connectors`, `connectorLossDb`). Its
+`lineLossDb` must then be the loss of that cable at 915 MHz, to 0.01 dB, or the
+request is refused. Cable ids and limits are in `app/ui/js/coax-data.js`. Without
+`coax`, `lineLossDb` is used as given.
