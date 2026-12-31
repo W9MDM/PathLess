@@ -81,7 +81,7 @@ pub struct Node {
     pub sources: Vec<String>,
 }
 
-fn iso(t: i64) -> Option<String> {
+pub(crate) fn iso(t: i64) -> Option<String> {
     OffsetDateTime::from_unix_timestamp(t).ok()?.format(&Rfc3339).ok()
 }
 
@@ -89,7 +89,7 @@ fn iso_seconds<S: Serializer>(t: &i64, s: S) -> Result<S::Ok, S::Error> {
     iso(*t).serialize(s)
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
@@ -442,9 +442,30 @@ impl Resolve for PublicOnly {
     }
 }
 
-struct Status {
+/// A large JSON answer, ready to send in both forms.
+pub(crate) struct Body {
     json: Bytes,
     gzip: Bytes,
+}
+
+impl Body {
+    pub fn new(body: &Value) -> anyhow::Result<Self> {
+        let json = serde_json::to_vec(body)?;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&json)?;
+        Ok(Body { json: json.into(), gzip: gz.finish()?.into() })
+    }
+
+    pub fn reply(&self, headers: &HeaderMap) -> Response {
+        let accepts = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        let gzip = accepts.split(',').any(|e| e.split(';').next().is_some_and(|n| n.trim() == "gzip"));
+        let common = [(header::CONTENT_TYPE, "application/json"), (header::VARY, "accept-encoding")];
+        if gzip {
+            (common, [(header::CONTENT_ENCODING, "gzip")], self.gzip.clone()).into_response()
+        } else {
+            (common, self.json.clone()).into_response()
+        }
+    }
 }
 
 pub struct Nodes {
@@ -452,11 +473,11 @@ pub struct Nodes {
     /// Set by tests only: a plain address on this machine.
     test_feed: Option<String>,
     errors: RwLock<HashMap<&'static str, String>>,
-    cached: RwLock<Option<Arc<Status>>>,
+    cached: RwLock<Option<Arc<Body>>>,
     changed: tokio::sync::Notify,
 }
 
-fn client(guarded: bool) -> anyhow::Result<reqwest::Client> {
+pub(crate) fn client(guarded: bool, time_limit: Duration) -> anyhow::Result<reqwest::Client> {
     let same_host = reqwest::redirect::Policy::custom(|attempt| {
         let from = attempt.previous().last().map(url::Url::origin);
         if attempt.previous().len() > MAX_REDIRECTS {
@@ -469,7 +490,7 @@ fn client(guarded: bool) -> anyhow::Result<reqwest::Client> {
     });
     let mut b = reqwest::Client::builder()
         .user_agent(concat!("PathLess/", env!("CARGO_PKG_VERSION")))
-        .timeout(FEED_TIMEOUT)
+        .timeout(time_limit)
         .no_proxy()
         .redirect(same_host);
     if guarded {
@@ -481,7 +502,7 @@ fn client(guarded: bool) -> anyhow::Result<reqwest::Client> {
 impl Nodes {
     pub fn new(test_feed: Option<String>) -> anyhow::Result<Self> {
         Ok(Nodes {
-            http: client(test_feed.is_none())?,
+            http: client(test_feed.is_none(), FEED_TIMEOUT)?,
             test_feed,
             errors: RwLock::default(),
             cached: RwLock::default(),
@@ -599,7 +620,7 @@ pub fn admin_view(state: &AppState) -> anyhow::Result<Value> {
     Ok(Value::Array(out))
 }
 
-fn build(state: &AppState) -> anyhow::Result<Status> {
+fn build(state: &AppState) -> anyhow::Result<Body> {
     let (mut nodes, mut networks, mut latest) = (Vec::new(), Vec::new(), None);
     if enabled(&state.store.get()) {
         for f in &FEEDS {
@@ -616,11 +637,7 @@ fn build(state: &AppState) -> anyhow::Result<Status> {
             latest = latest.max(at);
         }
     }
-    let body = json!({ "updatedAt": latest.and_then(iso), "nodes": nodes, "networks": networks });
-    let json = serde_json::to_vec(&body)?;
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    gz.write_all(&json)?;
-    Ok(Status { json: json.into(), gzip: gz.finish()?.into() })
+    Body::new(&json!({ "updatedAt": latest.and_then(iso), "nodes": nodes, "networks": networks }))
 }
 
 pub async fn node_layers(State(state): State<Arc<AppState>>, headers: HeaderMap) -> crate::routes::ApiResult<Response> {
@@ -640,14 +657,7 @@ pub async fn node_layers(State(state): State<Arc<AppState>>, headers: HeaderMap)
             built.await?.map_err(crate::admin::internal)?
         }
     };
-    let accepts = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let gzip = accepts.split(',').any(|e| e.split(';').next().is_some_and(|n| n.trim() == "gzip"));
-    let common = [(header::CONTENT_TYPE, "application/json"), (header::VARY, "accept-encoding")];
-    Ok(if gzip {
-        (common, [(header::CONTENT_ENCODING, "gzip")], body.gzip.clone()).into_response()
-    } else {
-        (common, body.json.clone()).into_response()
-    })
+    Ok(body.reply(&headers))
 }
 
 #[cfg(test)]
@@ -725,8 +735,8 @@ mod tests {
 
     #[tokio::test]
     async fn names_with_private_addresses_are_refused() {
-        let e = client(true).unwrap().get("https://localhost:9/").send().await.unwrap_err();
+        let e = client(true, FEED_TIMEOUT).unwrap().get("https://localhost:9/").send().await.unwrap_err();
         assert!(format!("{:#}", anyhow::Error::from(e)).contains("no public address"));
-        assert!(client(true).unwrap().get("http://example.org/").send().await.is_err());
+        assert!(client(true, FEED_TIMEOUT).unwrap().get("http://example.org/").send().await.is_err());
     }
 }

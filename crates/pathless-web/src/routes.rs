@@ -26,13 +26,13 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::admin;
 use crate::discord;
 use crate::jobs::{self, Kind, Refused};
-use crate::nodes;
 use crate::plan;
 use crate::saved;
 use crate::session::{Held, Session};
 use crate::settings::LoginRequired;
 use crate::state::AppState;
 use crate::validate::{self, Area, FREQ_MAX_MHZ, FREQ_MIN_MHZ};
+use crate::{nodes, towers};
 
 pub(crate) const SESSION_COOKIE: &str = "pathless_session";
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -215,6 +215,7 @@ async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Respo
         "freqMinMhz": FREQ_MIN_MHZ,
         "freqMaxMhz": FREQ_MAX_MHZ,
         "region": region,
+        "towers": s.towers_enabled,
         "auth": {
             "discord": discord::configured(&state.store),
             "loginRequired": discord::policy(&state.store),
@@ -519,6 +520,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     let read = Router::new()
         .route("/node_catalog", post(node_catalog))
         .route("/node_layers", post(nodes::node_layers))
+        .route("/towers", post(towers::towers))
         .route("/plan_data", post(plan_data))
         .route("/data_status", post(data_status))
         .route("/elevation_at", post(elevation_at))

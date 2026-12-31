@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.12
+
+For the web version. The desktop app is unchanged.
+
+- Registered towers, a map layer that is off until you tick it: the standing
+  antenna structures the FCC lists in and around Indiana, about 8,700, with
+  height, ground level, type and a link to the registration. A tower can be
+  added as a site at a height you confirm.
+- The server reads the FCC's file, about 40 MB, once a week. The admin page can
+  switch the layer off, which also stops the downloads.
+
+Being listed does not mean the owner allows a node, and smaller structures often
+are not listed.
+
 ## 0.1.11
 
 For the web version. The desktop app is unchanged.

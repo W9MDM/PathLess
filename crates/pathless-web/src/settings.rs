@@ -92,6 +92,8 @@ pub struct Settings {
     pub node_retention_days: u64,
     /// Grid that node positions are rounded to before anyone sees them; 0 is off.
     pub node_rounding_m: f64,
+    /// Show the FCC's registered antenna structures.
+    pub towers_enabled: bool,
     pub max_area_km2: f64,
     pub max_radius_km: f64,
     pub max_planner_km: f64,
@@ -131,6 +133,7 @@ impl Default for Settings {
             node_poll_minutes: 5,
             node_retention_days: 30,
             node_rounding_m: 0.0,
+            towers_enabled: true,
             max_area_km2: 20_000.0,
             max_radius_km: 60.0,
             // About the largest circle whose 30 m terrain fits max_mosaic_pixels.
@@ -326,6 +329,7 @@ impl Store {
         )?;
         conn.execute_batch(crate::nodes::SCHEMA)?;
         conn.execute_batch(crate::saved::SCHEMA)?;
+        conn.execute_batch(crate::towers::SCHEMA)?;
         let settings = Self::load(&conn)?;
         let sealed: Option<Vec<u8>> = conn
             .query_row("SELECT value FROM secrets WHERE key = ?1", params![DISCORD_SECRET], |r| r.get(0))
