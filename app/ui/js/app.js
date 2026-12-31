@@ -819,7 +819,7 @@ function openDrawer(r) {
       ${L.itmDb != null ? `<tr><td>Longley-Rice (ITM)${L.itmMode ? ` · ${esc(L.itmMode)}` : ''}</td><td class="num">${fmt(L.itmDb)} dB</td></tr>` : ''}
       ${L.diffractionDb != null ? `<tr><td>Diffraction (P.526 Δ-Bullington)</td><td class="num">${fmt(L.diffractionDb)} dB</td></tr>` : ''}
       <tr><td>Atmospheric gases (P.676)</td><td class="num">${fmt(L.gasDb, 2)} dB</td></tr>
-      ${L.clutterDb ? `<tr><td>Terminal clutter (P.2108)</td><td class="num">${fmt(L.clutterDb)} dB</td></tr>` : ''}
+      ${L.clutterDb ? `<tr><td>Land cover loss (P.2108, P.833)</td><td class="num">${fmt(L.clutterDb)} dB</td></tr>` : ''}
       <tr class="total"><td>Total used</td><td class="num">${fmt(L.totalDb)} dB</td></tr>
     </table>
     <h4>Link budget A → B</h4><table class="kv">${b(r.budgetAB)}</table>
