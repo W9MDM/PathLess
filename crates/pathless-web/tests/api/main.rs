@@ -2,6 +2,7 @@
 //! up front, so nothing is downloaded.
 
 mod discord_login;
+mod node_layers;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -52,18 +53,18 @@ impl Reply {
 
 impl Server {
     fn new() -> Server {
-        Self::with_discord(Endpoints::default())
+        Self::with_upstreams(Endpoints::default(), None)
     }
 
-    fn with_discord(endpoints: Endpoints) -> Server {
+    fn with_upstreams(endpoints: Endpoints, feed: Option<String>) -> Server {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("pathless-web-api-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("ui")).unwrap();
         std::fs::write(dir.join("ui/index.html"), "<title>PathLess</title>").unwrap();
-        let state = AppState::with_discord(Store::in_memory().unwrap(), dir.join("cache"), dir.join("ui"), endpoints);
-        let state = state.unwrap();
+        let (store, cache, ui) = (Store::in_memory().unwrap(), dir.join("cache"), dir.join("ui"));
+        let state = AppState::with_upstreams(store, cache, ui, endpoints, feed).unwrap();
         Server { app: router(state.clone()), state, dir }
     }
 

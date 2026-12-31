@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use subtle::ConstantTimeEq as _;
 
 use crate::discord;
+use crate::nodes;
 use crate::routes::{cookie, is_https, ApiError, ApiJson, ApiResult};
 use crate::settings::{Secret, Settings, FIELDS};
 use crate::state::AppState;
@@ -108,7 +109,7 @@ pub(crate) fn client_ip(ext: &Extensions, headers: &HeaderMap) -> IpAddr {
     first("cf-connecting-ip").or_else(|| first("x-forwarded-for")).unwrap_or(peer)
 }
 
-fn internal(e: impl std::fmt::Display) -> ApiError {
+pub(crate) fn internal(e: impl std::fmt::Display) -> ApiError {
     tracing::error!("admin: {e:#}");
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "The server could not do that. See its log")
 }
@@ -199,6 +200,7 @@ pub async fn overview(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         "settings": &*state.store.get(),
         "fields": FIELDS,
         "discord": discord_view(&state),
+        "nodeFeeds": nodes::admin_view(&state).map_err(internal)?,
         "audit": state.store.recent_audit(50).map_err(internal)?,
         "sessions": state.sessions.len(),
         "memoryBytes": state.memory.used(),
@@ -289,6 +291,7 @@ pub async fn save_settings(
     require_admin(&state, &headers)?;
     body.settings.validate().map_err(ApiError::bad)?;
     state.store.save(body.settings).map_err(internal)?;
+    state.nodes.settings_changed();
     Ok(Json(json!({ "settings": &*state.store.get() })))
 }
 

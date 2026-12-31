@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod discord;
 pub mod jobs;
+pub mod nodes;
 pub mod prefetch;
 pub mod routes;
 mod secrets;

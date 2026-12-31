@@ -14,7 +14,7 @@ const MAX_NAME_CHARS: usize = 200;
 const MAX_SHORT_CHARS: usize = 64;
 /// Longitude spacing collapses near the poles, and there is no terrain data there.
 const MAX_ABS_LAT: f64 = 85.0;
-const M_PER_DEG_LAT: f64 = 111_320.0;
+pub(crate) const M_PER_DEG_LAT: f64 = 111_320.0;
 
 type Check = Result<(), String>;
 

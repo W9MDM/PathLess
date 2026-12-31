@@ -11,11 +11,14 @@ cargo build --release -p pathless-web
 pathless-web serve --data-dir /var/lib/pathless --ui-dir /opt/pathless/ui --listen 127.0.0.1:8080
 ```
 
-`--ui-dir` is a copy of `app/ui`. The data folder holds `pathless.db` (settings,
-admin password hash, Discord users, audit log), `pathless.key` (encrypts the stored
-Discord secret; back it up apart from the database) and `cache/` (terrain tiles). Keep the listener on
-localhost with a proxy or tunnel in front that sets `X-Forwarded-Proto` and the
-visitor's address.
+`--ui-dir` is a copy of `app/ui`. The data folder holds:
+
+- `pathless.db`: settings, admin password hash, Discord users, known nodes, audit log
+- `pathless.key`: encrypts the stored Discord secret; back it up apart from the database
+- `cache/`: terrain tiles
+
+Keep the listener on localhost with a proxy or tunnel in front that sets
+`X-Forwarded-Proto` and the visitor's address.
 
 The binary needs only glibc. Build it for the machine that runs it (same CPU type,
 same or older glibc). Set `PATHLESS_COMMIT` while building to show the commit in
@@ -52,6 +55,18 @@ server restarts.
 `GET /auth/discord/login?return=<path>` starts a login and `POST /api/logout` ends
 one. A failed login returns with `?login=failed` or `?login=blocked`. A refused call
 is a 401 with `"loginRequired": true`.
+
+## Known mesh nodes
+
+`node_layers` returns known Meshtastic and MeshCore nodes in the region. Set the
+address of a HopWatch server in `/admin`; it must be a
+public https address. The server reads `/api/v1/map` and `/api/v1/mc/nodes` there
+every few minutes and remembers each node with a position until it has been silent
+for the retention time. If a feed fails, its earlier nodes stay and the network
+carries an error.
+
+`positionApproximate` is true when a node hides its exact position, when the feed
+says it is an estimate, or when the admin rounds all positions.
 
 ## Fill the cache ahead of time
 

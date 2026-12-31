@@ -30,6 +30,8 @@ url = "2"
 base64 = "0.22"
 # Already in the tree through rustls: AES-256-GCM for stored secrets, SHA-256 for PKCE.
 ring = "0.17"
+flate2 = "1"
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

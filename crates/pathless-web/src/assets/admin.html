@@ -67,6 +67,12 @@
           </select>
         </label>
       </fieldset>
+      <fieldset id="node-settings">
+        <legend>Mesh node layers</legend>
+        <label><input type="checkbox" name="nodeLayersEnabled"> Show known nodes on the map</label>
+        <label class="field">HopWatch address <input name="nodeFeedUrl" maxlength="200" placeholder="https://hopwatch.example.org"></label>
+        <p id="node-state"></p>
+      </fieldset>
       <div id="fields"></div>
       <fieldset id="dem"><legend>Terrain resolutions offered</legend></fieldset>
       <button>Save settings</button>

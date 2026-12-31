@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pathless_engine::project::DemChoice;
 use pathless_engine::DataManager;
 use pathless_web::settings::Store;
-use pathless_web::{admin, prefetch, router, AppState};
+use pathless_web::{admin, nodes, prefetch, router, AppState};
 
 /// PathLess web server for the 902 to 928 MHz ISM band.
 #[derive(Parser)]
@@ -133,6 +133,7 @@ async fn serve(listen: SocketAddr, data_dir: &Path, ui_dir: PathBuf) -> anyhow::
         tracing::warn!("admin page disabled: no password set (see set-admin-password)");
     }
     tokio::spawn(state.clone().housekeeping());
+    tokio::spawn(nodes::poll_forever(state.clone()));
     let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("Listening on {listen}"))?;
     tracing::info!("PathLess {} on http://{}", env!("CARGO_PKG_VERSION"), listener.local_addr()?);
     axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>())

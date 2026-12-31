@@ -85,6 +85,13 @@ pub struct Settings {
     pub login_required: LoginRequired,
     pub login_idle_hours: u64,
     pub login_max_hours: u64,
+    pub node_layers_enabled: bool,
+    /// A HopWatch server's public address. Empty until the operator sets one.
+    pub node_feed_url: String,
+    pub node_poll_minutes: u64,
+    pub node_retention_days: u64,
+    /// Grid that node positions are rounded to before anyone sees them; 0 is off.
+    pub node_rounding_m: f64,
     pub max_area_km2: f64,
     pub max_radius_km: f64,
     pub min_resolution_m: f64,
@@ -115,6 +122,11 @@ impl Default for Settings {
             login_required: LoginRequired::Compute,
             login_idle_hours: 7 * 24,
             login_max_hours: 30 * 24,
+            node_layers_enabled: true,
+            node_feed_url: String::new(),
+            node_poll_minutes: 5,
+            node_retention_days: 30,
+            node_rounding_m: 0.0,
             max_area_km2: 20_000.0,
             max_radius_km: 60.0,
             min_resolution_m: 10.0,
@@ -174,6 +186,9 @@ pub const FIELDS: &[Field] = &[
     field("sessionIdleMinutes", "Session idle time (minutes)", 1.0, 10_080.0),
     field("loginIdleHours", "Discord login ends after this long unused (hours)", 1.0, 8_760.0),
     field("loginMaxHours", "Discord login ends after this long in any case (hours)", 1.0, 8_760.0),
+    field("nodePollMinutes", "Read the node feed every (minutes)", 1.0, 1_440.0),
+    field("nodeRetentionDays", "Drop nodes not heard for (days)", 1.0, 3_650.0),
+    field("nodeRoundingM", "Round node positions to a grid of (m, 0 for exact)", 0.0, 50_000.0),
     field("maxRunningFetches", "Terrain downloads at once", 1.0, 16.0),
     field("maxRunningCoverages", "Coverage runs at once", 1.0, 16.0),
     field("maxQueuedJobs", "Jobs waiting in each queue", 1.0, 1_000.0),
@@ -194,6 +209,9 @@ impl Settings {
         }
         if !self.public_base_url.is_empty() {
             base_origin(&self.public_base_url)?;
+        }
+        if !self.node_feed_url.is_empty() {
+            crate::nodes::feed_url(&self.node_feed_url)?;
         }
         let id = &self.discord_client_id;
         if !id.is_empty() && !(id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())) {
@@ -289,6 +307,7 @@ impl Store {
                  blocked INTEGER NOT NULL DEFAULT 0
              );",
         )?;
+        conn.execute_batch(crate::nodes::SCHEMA)?;
         let settings = Self::load(&conn)?;
         let sealed: Option<Vec<u8>> = conn
             .query_row("SELECT value FROM secrets WHERE key = ?1", params![DISCORD_SECRET], |r| r.get(0))
@@ -303,6 +322,10 @@ impl Store {
             current: RwLock::new(Arc::new(settings)),
             discord_secret: RwLock::new(secret),
         })
+    }
+
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        lock(&self.conn)
     }
 
     pub fn discord_secret(&self) -> Secret {

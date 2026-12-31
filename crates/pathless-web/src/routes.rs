@@ -26,6 +26,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::admin;
 use crate::discord;
 use crate::jobs::{self, Kind, Refused};
+use crate::nodes;
 use crate::session::{Held, Session};
 use crate::settings::LoginRequired;
 use crate::state::AppState;
@@ -134,7 +135,7 @@ pub(crate) fn ensure_session(state: &AppState, headers: &HeaderMap) -> ApiResult
 }
 
 /// Run a short computation off the async threads, a bounded number at a time.
-async fn short<T: Send + 'static>(state: &AppState, f: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
+pub(crate) async fn short<T: Send + 'static>(state: &AppState, f: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
     let _permit = tokio::time::timeout(Duration::from_secs(20), state.short_work.acquire())
         .await
         .ok()
@@ -489,6 +490,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route_layer(gate(LoginRequired::Compute));
     let read = Router::new()
         .route("/node_catalog", post(node_catalog))
+        .route("/node_layers", post(nodes::node_layers))
         .route("/plan_data", post(plan_data))
         .route("/data_status", post(data_status))
         .route("/elevation_at", post(elevation_at))

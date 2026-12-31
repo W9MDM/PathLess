@@ -61,11 +61,10 @@ impl Site {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
-        let s = Server::with_discord(Endpoints {
-            authorize: format!("{at}/authorize"),
-            token: format!("{at}/token"),
-            me: format!("{at}/me"),
-        });
+        let s = Server::with_upstreams(
+            Endpoints { authorize: format!("{at}/authorize"), token: format!("{at}/token"), me: format!("{at}/me") },
+            None,
+        );
         let settings =
             Settings { public_base_url: BASE.into(), discord_client_id: "12345".into(), ..Settings::default() };
         s.state.store.save(settings).unwrap();

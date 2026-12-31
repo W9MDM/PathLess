@@ -62,6 +62,13 @@ function showDiscord(d) {
   ].join(' ');
 }
 
+function showFeeds(feeds) {
+  $('node-state').textContent = feeds.map((f) => {
+    const when = f.updatedAt ? `last read ${f.updatedAt}` : 'not read yet';
+    return `${f.label}: ${f.stored} nodes, ${when}${f.error ? `. Last try failed: ${f.error}` : ''}.`;
+  }).join(' ');
+}
+
 async function loadUsers() {
   const { users, total } = await call('admin/users', { search: $('search').value });
   $('user-count').textContent = `Showing ${users.length} of ${total} users, latest login first.`;
@@ -85,6 +92,9 @@ async function loadUsers() {
 async function load() {
   const [o, cache] = await Promise.all([call('admin/overview'), call('cache_info'), loadUsers()]);
   showDiscord(o.discord);
+  showFeeds(o.nodeFeeds);
+  $('node-settings').querySelector('[name=nodeLayersEnabled]').checked = o.settings.nodeLayersEnabled;
+  $('node-settings').querySelector('[name=nodeFeedUrl]').value = o.settings.nodeFeedUrl;
   for (const i of $('login-settings').querySelectorAll('input, select')) i.value = o.settings[i.name];
   const mb = (b) => `${Math.round(b / 1e6).toLocaleString()} MB`;
   $('usage').textContent =
@@ -125,6 +135,8 @@ on('settings', 'submit', async () => {
     settings.region[i.name] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? Number(i.value) : i.value;
   }
   for (const i of $('login-settings').querySelectorAll('input, select')) settings[i.name] = i.value.trim();
+  settings.nodeLayersEnabled = $('node-settings').querySelector('[name=nodeLayersEnabled]').checked;
+  settings.nodeFeedUrl = $('node-settings').querySelector('[name=nodeFeedUrl]').value.trim();
   for (const i of $('fields').querySelectorAll('input')) settings[i.name] = Number(i.value);
   settings.demResolutions = [...$('dem').querySelectorAll('input:checked')].map((i) => i.value);
   await call('admin/settings', { settings });
