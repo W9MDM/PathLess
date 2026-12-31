@@ -8,6 +8,7 @@ localhost, nginx is in front of it, and nothing here opens it to the internet.
 | `install.sh` | the VM, as root, once | Packages, accounts, Rust, systemd unit, nginx |
 | `ship.sh` | your computer, per release | Sends a tagged release to the VM and installs it |
 | `update.sh` | the VM, started by `ship.sh` | Builds, switches over, checks health, rolls back on failure |
+| `pathless-admin-password` | the VM, with sudo | Sets the admin page password |
 | `pathless.service` | | systemd unit |
 | `nginx.conf` | | nginx site |
 
@@ -28,7 +29,7 @@ Then, on the VM, set the admin password and download the region's terrain (about
 9.4 GB for the default region at 1/3 arc-second):
 
 ```sh
-sudo -u pathless bash -c 'read -rsp "Password: " P; printf %s "$P" | /opt/pathless/current/pathless-web set-admin-password --data-dir /var/lib/pathless'
+sudo pathless-admin-password
 sudo systemd-run --unit pathless-prefetch --uid pathless --gid pathless \
   /opt/pathless/current/pathless-web prefetch --data-dir /var/lib/pathless --resolution arcSecThird
 journalctl -fu pathless-prefetch

@@ -54,6 +54,7 @@ if ! cmp -s "$HERE/pathless.service" /etc/systemd/system/$APP.service; then
   install -m 644 "$HERE/pathless.service" /etc/systemd/system/$APP.service
   systemctl daemon-reload
 fi
+install -m 755 "$HERE/pathless-admin-password" /usr/local/sbin/
 swap "$rel"
 systemctl restart "$APP"
 if ! healthy "$SHA"; then

@@ -57,6 +57,7 @@ if ! runuser -l "$BUILD_USER" -c 'command -v ~/.cargo/bin/cargo' >/dev/null; the
   runuser -l "$BUILD_USER" -c 'curl --proto "=https" --tlsv1.2 -fsS https://sh.rustup.rs | sh -s -- -y -q --profile minimal' >/dev/null
 fi
 
+install -m 755 "$HERE/pathless-admin-password" /usr/local/sbin/
 install -m 644 "$HERE/pathless.service" /etc/systemd/system/$APP.service
 systemctl daemon-reload
 systemctl enable "$APP" >/dev/null 2>&1
