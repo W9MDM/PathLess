@@ -51,3 +51,8 @@ Use a Cloudflare tunnel that points at `http://127.0.0.1:80`, so no port is open
 The admin page then stays private: nginx answers 404 to `/admin` and its API for
 any request that came through Cloudflare, and allows only private networks
 otherwise.
+
+To keep the public out while the tunnel is already connected, create
+`/etc/pathless/closed` on the VM (`sudo install -D /dev/null /etc/pathless/closed`).
+Visitors through Cloudflare then get "not open yet", and private networks still get
+in. Delete the file to open the site. nginx needs no reload either way.
