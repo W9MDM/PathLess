@@ -34,6 +34,7 @@ base64 = "0.22"
 ring = "0.17"
 flate2 = "1"
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

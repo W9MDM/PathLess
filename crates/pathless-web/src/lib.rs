@@ -12,6 +12,7 @@ mod secrets;
 pub mod session;
 pub mod settings;
 pub mod state;
+pub mod towers;
 pub mod validate;
 
 pub use routes::router;
