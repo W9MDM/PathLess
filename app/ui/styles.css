@@ -183,3 +183,19 @@ ul.sources a { color: var(--accent2); }
 .confirm-spot p { margin: 0 0 6px; line-height: 1.4; }
 /* keep messages clear of the node panel, and let clicks through to the map */
 body.web #toasts { right: 312px; pointer-events: none; }
+
+/* planner */
+body.web #tabs button { flex-basis: 25%; }
+.plan-modes { margin: 0 0 10px; }
+.plan-modes button { flex: 1; }
+#plan-form .chk, #plan-table { margin-bottom: 6px; }
+table.plan { width: 100%; border-collapse: collapse; margin-top: 8px; }
+table.plan th { text-align: left; font-weight: 600; }
+table.plan th button, table.plan td button { background: none; border: none; padding: 2px 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+table.plan th button { white-space: nowrap; }
+table.plan td button { color: var(--accent2); }
+table.plan td, table.plan th { padding: 3px 4px; border-bottom: 1px solid #223044; vertical-align: top; }
+table.plan .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.plan .res { white-space: nowrap; }
+table.plan tr.open td { background: var(--bg3); }
+table.plan tr.detail > td { background: var(--bg3); padding: 6px 8px; }

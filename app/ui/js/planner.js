@@ -1,0 +1,419 @@
+// Planner tab (web mode): which known nodes a site would reach, and how the
+// project's own sites link up. The server does the radio work.
+
+import { esc, fmt } from './html.js';
+import { NETWORKS, AGE_CHOICES, plainText } from './layers.js';
+import { NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, CLEAR_MARGIN_DB } from './lora.js';
+
+const CLASSES = {
+  clear: { label: 'Clear', mark: '✓', color: '#1a9850', width: 3.5, dash: null },
+  marginal: { label: 'Marginal', mark: '~', color: '#e08a00', width: 3.5, dash: [2.5, 1.5] },
+  noLink: { label: 'No link', mark: '✕', color: '#c62f2f', width: 2, dash: [0.6, 2.6] },
+};
+const SKIP_REASONS = {
+  tooFar: 'farther than the range',
+  tooClose: 'at the same spot',
+  outsideTerrain: 'outside the loaded terrain',
+  noElevation: 'no elevation data there',
+  invalidData: 'unusable position or radio values',
+  overLimit: 'over the number checked in one run',
+  failed: 'the calculation failed',
+};
+const FIELD_NAMES = {
+  antennaHeightM: 'antenna height', antennaGainDbi: 'antenna gain', txPowerDbm: 'TX power', rxSensitivityDbm: 'RX sensitivity', noiseRiseDb: 'local noise',
+};
+const ENGINE_MAX_KM = 500;
+const MAX_MESH_SITES = 40;
+const ROWS_SHOWN = 200;
+
+const list = (v) => (Array.isArray(v) ? v : []);
+
+// ------------------------------------------------------------------- map ---
+class ResultMap {
+  constructor(map, onPick) {
+    this.map = map;
+    const empty = { type: 'FeatureCollection', features: [] };
+    const below = map.getLayer('nodes-meshcore') ? 'nodes-meshcore' : undefined;
+    map.addSource('planner', { type: 'geojson', data: empty });
+    map.addSource('planner-ends', { type: 'geojson', data: empty });
+    map.addLayer({ id: 'planner-selected', type: 'line', source: 'planner', filter: ['==', ['get', 'i'], -1], paint: { 'line-color': '#3fa7ff', 'line-width': 10, 'line-opacity': 0.6 } }, below);
+    for (const [id, c] of Object.entries(CLASSES).reverse()) {
+      map.addLayer({
+        id: `planner-${id}`, type: 'line', source: 'planner', filter: ['==', ['get', 'class'], id],
+        paint: { 'line-color': c.color, 'line-width': c.width, ...(c.dash && { 'line-dasharray': c.dash }) },
+      }, below);
+      map.addImage(`planner-end-${id}`, endIcon(c), { pixelRatio: 2 });
+      map.on('click', `planner-${id}`, (e) => { if (!e.originalEvent._placing) onPick(e.features[0].properties.i); });
+    }
+    map.addLayer({
+      id: 'planner-ends', type: 'symbol', source: 'planner-ends',
+      layout: { 'icon-image': ['concat', 'planner-end-', ['get', 'class']], 'icon-offset': [12, -12], 'icon-allow-overlap': true, 'icon-ignore-placement': true },
+    });
+  }
+
+  show(rows, showNoLink) {
+    const drawn = rows.filter((r) => r.from && r.to && (showNoLink || r.pair.class !== 'noLink'));
+    const features = (geometry) => ({
+      type: 'FeatureCollection',
+      features: drawn.map((r) => ({ type: 'Feature', properties: { i: r.i, class: r.pair.class }, geometry: geometry(r) })),
+    });
+    this.map.getSource('planner').setData(features((r) => ({ type: 'LineString', coordinates: [r.from, r.to] })));
+    this.map.getSource('planner-ends').setData(features((r) => ({ type: 'Point', coordinates: r.markAt })));
+  }
+
+  select(i) {
+    this.map.setFilter('planner-selected', ['==', ['get', 'i'], i ?? -1]);
+  }
+}
+
+function endIcon({ mark, color }) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d');
+  g.beginPath();
+  g.arc(16, 16, 14, 0, Math.PI * 2);
+  g.fillStyle = '#ffffff';
+  g.fill();
+  g.lineWidth = 3;
+  g.strokeStyle = color;
+  g.stroke();
+  g.fillStyle = '#0f1722';
+  g.font = '700 20px sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(mark, 16, 17);
+  return g.getImageData(0, 0, 32, 32);
+}
+
+const lineSample = ({ color, width, dash }) => `<svg width="34" height="10" aria-hidden="true"><line x1="0" y1="5" x2="34" y2="5" stroke="${color}" stroke-width="${width}"${dash ? ` stroke-dasharray="${dash.map((d) => d * width).join(' ')}"` : ''}/></svg>`;
+
+// --------------------------------------------------------------- planner ---
+/**
+ * `ctx` is what the planner needs from the app: cfg, project(), presets(),
+ * call, busy, unbusy, toast, blocked(), bind, row, num, opts, keepInRange,
+ * defaultFrequency, mapView, open() to show the tab and afterRun().
+ */
+export function createPlanner(ctx) {
+  const { cfg, row, num, opts } = ctx;
+  const maxKm = Math.min(cfg.limits.maxPlannerKm ?? ENGINE_MAX_KM, ENGINE_MAX_KM);
+  const form = {
+    mode: 'reach',
+    siteId: null,
+    presetId: null,
+    frequencyMhz: null,
+    maxDistanceKm: Math.min(50, maxKm),
+    siteNoiseRiseDb: 0,
+    networks: { meshcore: true, meshtastic: true },
+    maxAgeDays: '7',
+    antennaHeightM: 5,
+    antennaGainDbi: 2,
+    txPowerDbm: 22,
+    leftOut: new Set(),
+  };
+  const RANGES = {
+    maxDistanceKm: [1, maxKm, Math.min(50, maxKm), 'km'],
+    siteNoiseRiseDb: [0, 60, 0, 'dB'],
+    antennaHeightM: [0, 500, 5, 'm'],
+    antennaGainDbi: [-20, 40, 2, 'dBi'],
+    txPowerDbm: [-20, 50, 22, 'dBm'],
+    frequencyMhz: [cfg.freqMinMhz, cfg.freqMaxMhz, ctx.defaultFrequency, 'MHz'],
+  };
+  let run = null; // the last result with everything it was based on
+  let view = null; // table state for that result
+  let resultMap = null;
+
+  const site = (id) => ctx.project().sites.find((s) => s.id === id);
+  const preset = () => ctx.presets().find((p) => p.id === form.presetId);
+  const ecosystem = (p) => String(p?.ecosystem ?? '').toLowerCase();
+
+  function usePreset(id) {
+    const presets = ctx.presets();
+    const p = presets.find((x) => x.id === id) || presets.find((x) => x.defaultFreqMhz === ctx.defaultFrequency) || presets[0];
+    form.presetId = p?.id ?? null;
+    form.frequencyMhz = p?.defaultFreqMhz ?? ctx.defaultFrequency;
+    if (Object.hasOwn(NETWORKS, ecosystem(p))) for (const n of Object.keys(NETWORKS)) form.networks[n] = n === ecosystem(p);
+  }
+
+  const meshSites = () => ctx.project().sites.filter((s) => !form.leftOut.has(s.id));
+
+  /** Everything in the project that changes the result, to notice stale ones. */
+  function fingerprint(kind, ids) {
+    const p = ctx.project();
+    return JSON.stringify([p.env, p.data.useClutter, ids.map((id) => {
+      const s = site(id);
+      return s && [s.lat, s.lon, s.antennaHeightM, s.antennaId, s.azimuthDeg, s.downtiltDeg, s.txPowerDbm, s.lineLossDb, s.otherLossDb, s.rxSensitivityDbm];
+    })]);
+  }
+  const isStale = () => run != null && fingerprint(run.kind, run.siteIds) !== run.fingerprint;
+
+  function drawMap() {
+    if (!run && !resultMap) return;
+    resultMap ??= new ResultMap(ctx.mapView.map, (i) => {
+      view.open = i;
+      ctx.open();
+      document.querySelector('#plan-rows .open')?.scrollIntoView({ block: 'center' });
+    });
+    resultMap.show(run && !isStale() ? view.rows : [], view?.showNoLink);
+    resultMap.select(view?.open);
+  }
+
+  // -------------------------------------------------------------- running ---
+  async function start() {
+    const p = preset();
+    if (!p) { ctx.toast('Choose a modem preset first.', 'error'); return; }
+    if (ctx.blocked()) return;
+    const radio = { frequencyMhz: form.frequencyMhz, sf: p.sf, bwKhz: p.bwKhz };
+    const reach = form.mode === 'reach';
+    const networks = Object.keys(NETWORKS).filter((n) => form.networks[n]);
+    const chosen = reach ? [site(form.siteId)].filter(Boolean) : meshSites();
+    if (reach && !chosen.length) { ctx.toast('Choose a site first.', 'error'); return; }
+    if (reach && !networks.length) { ctx.toast('Choose at least one network.', 'error'); return; }
+    if (!reach && (chosen.length < 2 || chosen.length > MAX_MESH_SITES)) { ctx.toast(`Choose from 2 to ${MAX_MESH_SITES} sites.`, 'error'); return; }
+
+    const siteIds = chosen.map((s) => s.id);
+    const used = structuredClone({ ...form, preset: p, networks });
+    const request = reach
+      ? {
+        siteId: form.siteId, radio, maxDistanceKm: form.maxDistanceKm, siteNoiseRiseDb: form.siteNoiseRiseDb, networks, maxAgeDays: Number(form.maxAgeDays),
+        defaults: { antennaHeightM: form.antennaHeightM, antennaGainDbi: form.antennaGainDbi, txPowerDbm: form.txPowerDbm },
+      }
+      : { siteIds, radio: { ...radio, noiseRiseDb: form.siteNoiseRiseDb }, maxDistanceKm: form.maxDistanceKm };
+    const project = ctx.project();
+    const mark = fingerprint(form.mode, siteIds);
+    ctx.busy(reach ? 'Checking which nodes this site reaches' : 'Checking links between sites');
+    try {
+      const result = await ctx.call(reach ? 'plan_reach' : 'plan_mesh', { project, request });
+      const sites = new Map(chosen.map((s) => [s.id, { name: s.name, at: [s.lon, s.lat], approximate: !!s.positionApproximate }]));
+      run = { kind: form.mode, result, used, sites, siteIds, fingerprint: mark };
+      view = { rows: reach ? reachRows(run) : meshRows(run), sort: 'margin', down: true, open: null, all: false, showNoLink: true };
+      await ctx.mapView.ready;
+      drawMap();
+      const points = view.rows.filter((r) => r.to && r.pair.class !== 'noLink').flatMap((r) => [r.from, r.to]);
+      ctx.mapView.fitTo([...points, ...chosen.map((s) => [s.lon, s.lat])]);
+      ctx.toast('Planner run finished', 'ok');
+    } catch (e) {
+      ctx.toast(`Planner failed: ${e.message}`, 'error');
+    } finally {
+      ctx.unbusy();
+      ctx.afterRun();
+    }
+  }
+
+  // ----------------------------------------------------------------- form ---
+  function renderForm() {
+    const p = preset();
+    const sites = ctx.project().sites;
+    const reach = form.mode === 'reach';
+    const ecosystems = [...new Set(ctx.presets().map((x) => x.ecosystem))];
+    const presetSelect = `<select data-bind="presetId">${ecosystems.map((e) => `<optgroup label="${esc(e)}">${ctx.presets().filter((x) => x.ecosystem === e)
+      .map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (SF${esc(x.sf)}, ${esc(x.bwKhz)} kHz)</option>`).join('')}</optgroup>`).join('')}</select>`;
+    const others = Object.keys(NETWORKS).filter((n) => form.networks[n] && Object.hasOwn(NETWORKS, ecosystem(p)) && n !== ecosystem(p)).map((n) => NETWORKS[n].label);
+    const sitePreset = ctx.presets().find((x) => x.id === site(form.siteId)?.modemPresetId);
+    return `
+      <div class="btnrow plan-modes" role="group" aria-label="What to plan">
+        <button data-plan="reach" class="${reach ? 'active' : ''}" aria-pressed="${reach}">Nodes a site reaches</button>
+        <button data-plan="mesh" class="${reach ? '' : 'active'}" aria-pressed="${!reach}">Links between my sites</button>
+      </div>
+      <div class="card" id="plan-form">
+        ${reach ? row('Site', `<select data-bind="siteId">${opts(sites.map((s) => [s.id, s.name]), form.siteId)}</select>`) : `
+          <h4>Sites</h4>${sites.map((s) => `<label class="chk"><input type="checkbox" data-mesh="${esc(s.id)}" ${form.leftOut.has(s.id) ? '' : 'checked'}> <span class="node-name">${esc(s.name)}</span></label>`).join('')}`}
+        ${reach && site(form.siteId)?.positionApproximate ? '<p class="note unverified">The position of this site is approximate. Confirm it on the Sites tab first.</p>' : ''}
+        <h4>Radio</h4>
+        ${row('Modem preset', presetSelect)}
+        ${reach && sitePreset && sitePreset !== p ? `<p class="note unverified">This site is set to ${esc(sitePreset.name)} on the Sites tab.</p>` : ''}
+        ${row('Frequency', num('frequencyMhz', '0.001', `min="${cfg.freqMinMhz}" max="${cfg.freqMaxMhz}"`), 'MHz')}
+        ${row('Range to check', num('maxDistanceKm', 'any', `min="1" max="${esc(maxKm)}"`), 'km')}
+        <p class="note">Up to ${esc(maxKm)} km on this site.</p>
+        ${row(reach ? 'Extra noise at this site' : 'Extra noise at every site', num('siteNoiseRiseDb', '1', 'min="0" max="60"'), 'dB')}
+        ${reach ? `
+          <h4>Known nodes</h4>
+          ${Object.entries(NETWORKS).map(([id, n]) => `<label class="chk"><input type="checkbox" data-bind="networks.${id}"> ${n.label}</label>`).join('')}
+          ${others.length ? `<p class="note unverified">${others.join(' and ')} nodes cannot decode a ${esc(p.ecosystem)} signal. For them the result only shows radio range.</p>` : ''}
+          ${row('Heard within', `<select data-bind="maxAgeDays">${AGE_CHOICES.map(([d, l]) => `<option value="${d}">${l}</option>`).join('')}</select>`)}
+          <h4>Assumed for those nodes</h4>
+          ${row('Antenna height', num('antennaHeightM', '0.5'), 'm')}
+          ${row('Antenna gain', num('antennaGainDbi', '0.5'), 'dBi')}
+          ${row('TX power, unknown hardware', num('txPowerDbm', '0.5'), 'dBm')}` : ''}
+        <div class="btnrow"><button id="plan-run" class="primary" ${sites.length && p ? '' : 'disabled'}>${reach ? 'Check nodes' : 'Check links'}</button></div>
+        ${sites.length ? '' : '<p class="note">Add a site first.</p>'}
+        ${p ? '' : '<p class="note unverified">The modem presets could not be loaded, so the planner cannot run.</p>'}
+      </div>`;
+  }
+
+  // -------------------------------------------------------------- results ---
+  function renderResults() {
+    const { result: r, used, kind } = run;
+    const reach = kind === 'reach';
+    const { rows } = view;
+    const count = (c) => rows.filter((x) => x.pair.class === c).length;
+    const counts = r.skippedCounts && typeof r.skippedCounts === 'object' ? r.skippedCounts : {};
+    const reasons = Object.entries(SKIP_REASONS).filter(([k]) => counts[k] > 0);
+    const skipped = reasons.reduce((n, [k]) => n + counts[k], 0);
+    const what = reach ? 'nodes' : 'site pairs';
+    const approximate = rows.filter((x) => x.approximate).length;
+    return `
+      <h3>${reach ? `From ${esc(run.sites.get(run.siteIds[0]).name)}` : 'Links between sites'}</h3>
+      ${isStale() ? '<p class="note unverified">The project changed after this run, so these results are out of date and are not on the map. Run it again.</p>' : ''}
+      <div class="stats">
+        ${Object.entries(CLASSES).map(([id, c]) => `<div class="stat"><div class="k">${lineSample(c)} ${c.mark} ${c.label}</div><div class="v" data-stat="${id}">${count(id)}</div></div>`).join('')}
+        <div class="stat"><div class="k">Not checked</div><div class="v" data-stat="skipped">${skipped}</div></div>
+      </div>
+      <p class="note">Clear means ${CLEAR_MARGIN_DB} dB or more of margin in the weaker direction. That is a planning choice that leaves room for fading and foliage, not a radio limit. Marginal is 0 to ${CLEAR_MARGIN_DB} dB.</p>
+      ${r.complete === false ? `<p class="note unverified">Some ${what} in range could not be checked, so this picture is incomplete.</p>` : ''}
+      ${reach ? '' : renderGroups()}
+      <label class="chk"><input type="checkbox" id="plan-nolink" ${view.showNoLink ? 'checked' : ''}> Show lines with no link on the map</label>
+      <div id="plan-table">${renderTable()}</div>
+      ${approximate ? `<p class="note unverified">${approximate} of these ${what} use an approximate position (marked "approx."), so their results are rough.</p>` : ''}
+      <h4>Not checked: ${skipped}</h4>
+      ${skipped ? `<table class="kv">${reasons.map(([k, label]) => `<tr><td>${label}</td><td class="num">${counts[k]}</td></tr>`).join('')}</table>${renderSkipped()}` : `<p class="note">All ${reach ? 'nodes that matched' : what} were checked.</p>`}
+      <h4>Assumptions</h4>
+      <ul class="sources">
+        <li>${esc(used.preset.name)}: SF${esc(used.preset.sf)}, ${esc(used.preset.bwKhz)} kHz at ${esc(used.frequencyMhz)} MHz, up to ${esc(used.maxDistanceKm)} km.</li>
+        <li>Receiver noise figure of ${NOISE_FIGURE_DB} dB, plus ${esc(used.siteNoiseRiseDb)} dB of extra noise at ${reach ? 'your site and none at the other nodes' : 'every site'}.</li>
+        ${reach ? `<li>${used.networks.map((n) => NETWORKS[n].label).join(' and ')} nodes heard within ${esc(used.maxAgeDays)} ${used.maxAgeDays === '1' ? 'day' : 'days'}.</li>
+        <li>Antenna height ${esc(used.antennaHeightM)} m and gain ${esc(used.antennaGainDbi)} dBi for each node. TX power comes from the hardware model when it is known, otherwise ${esc(used.txPowerDbm)} dBm.</li>
+        ${assumedCounts(rows)}` : '<li>Height, antenna, power and sensitivity come from the Sites tab.</li>'}
+      </ul>
+      ${list(r.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}
+      <div class="btnrow"><button id="plan-clear">Clear results</button></div>`;
+  }
+
+  function assumedCounts(rows) {
+    const n = {};
+    for (const x of rows) for (const f of x.assumed) n[f] = (n[f] || 0) + 1;
+    return Object.entries(n).map(([f, c]) => `<li>${esc(fieldName(f))} is assumed for ${c} of ${rows.length} nodes.</li>`).join('');
+  }
+
+  function renderGroups() {
+    const name = (id) => esc(run.sites.get(id)?.name ?? id);
+    const groups = list(run.result.components);
+    const weak = list(run.result.singlePointsOfFailure);
+    return `
+      <h4>${run.result.connected ? 'All sites are connected' : `${groups.length} separate groups`}</h4>
+      <ul class="sources" id="plan-groups">${groups.map((g) => `<li>${list(g).map(name).join(', ')}${list(g).length === 1 ? ' (on its own)' : ''}</li>`).join('')}</ul>
+      <h4>Single points of failure</h4>
+      ${weak.length ? `<p class="note unverified">Losing any one of these would split its group:</p><ul class="sources" id="plan-weak">${weak.map((id) => `<li>${name(id)}</li>`).join('')}</ul>`
+        : '<p class="note">None. No single site would split a group.</p>'}
+      <p class="note">Clear and marginal links both count as connected.</p>`;
+  }
+
+  function renderSkipped() {
+    const items = list(run.result.skipped);
+    const shown = items.slice(0, ROWS_SHOWN);
+    const label = (s) => (run.kind === 'reach' ? plainText(s.name) ?? plainText(s.id) ?? 'Unnamed node'
+      : `${run.sites.get(s.siteA)?.name ?? s.siteA} ↔ ${run.sites.get(s.siteB)?.name ?? s.siteB}`);
+    return `<details><summary>List them</summary><ul class="sources">${shown.map((s) =>
+      `<li>${esc(label(s))}${s.distanceKm == null ? '' : `, ${fmt(s.distanceKm, 1)} km`}: ${SKIP_REASONS[s.reason] ?? esc(s.reason)}${s.detail ? ` (${esc(plainText(s.detail, 200))})` : ''}</li>`).join('')}</ul>
+      ${items.length > shown.length || run.result.skippedTruncated ? '<p class="note">Only the nearest are listed.</p>' : ''}</details>`;
+  }
+
+  const SORTS = {
+    name: (x) => x.label.toLowerCase(), distance: (x) => x.pair.distanceKm, margin: (x) => x.pair.marginDb,
+  };
+  function renderTable() {
+    const { rows, sort, down, open, all } = view;
+    if (!rows.length) return `<p class="note">No ${run.kind === 'reach' ? 'nodes' : 'site pairs'} were checked.</p>`;
+    const key = SORTS[sort];
+    const sorted = [...rows].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0) * (down ? -1 : 1));
+    const at = sorted.findIndex((x) => x.i === open);
+    const shown = all ? sorted : sorted.slice(0, Math.max(ROWS_SHOWN, at + 1));
+    const head = (id, label) => `<th aria-sort="${sort === id ? (down ? 'descending' : 'ascending') : 'none'}"><button data-sort="${id}">${label}${sort === id ? (down ? ' ▾' : ' ▴') : ''}</button></th>`;
+    return `<table class="plan"><thead><tr>${head('name', run.kind === 'reach' ? 'Node' : 'Sites')}${head('distance', 'km')}${head('margin', 'Margin')}<th>Result</th></tr></thead>
+      <tbody id="plan-rows">${shown.map((x) => {
+    const c = CLASSES[x.pair.class];
+    return `<tr class="${x.i === open ? 'open' : ''}"><td><button data-row="${x.i}" aria-expanded="${x.i === open}">${esc(x.label)}</button>${x.approximate ? ' <span class="badge warn">approx.</span>' : ''}</td>
+        <td class="num">${fmt(x.pair.distanceKm, 1)}</td><td class="num">${fmt(x.pair.marginDb, 1)}</td><td class="res">${c.mark} ${c.label}</td></tr>
+        ${x.i === open ? `<tr class="detail"><td colspan="4">${renderDetail(x)}</td></tr>` : ''}`;
+  }).join('')}</tbody></table>
+      ${shown.length < sorted.length ? `<button id="plan-all">Show all ${sorted.length}</button>` : ''}`;
+  }
+
+  function renderDetail(x) {
+    const p = x.pair;
+    const line = (label, f) => `<tr><td>${label}</td><td class="num">${f(p.forward)}</td><td class="num">${f(p.reverse)}</td></tr>`;
+    const limit = (d) => (d.limitedBy === 'sensitivity' ? 'sensitivity' : 'SNR');
+    return `<table class="kv">
+        <tr><td></td><td class="num">${run.kind === 'reach' ? 'To node' : 'First to second'}</td><td class="num">${run.kind === 'reach' ? 'From node' : 'Second to first'}</td></tr>
+        ${line('Received level', (d) => `${fmt(d.rxLevelDbm)} dBm`)}
+        ${line('Predicted SNR', (d) => (d.snrCapped ? `over ${REPORTED_SNR_CAP_DB} dB` : `${fmt(d.snrDb)} dB`))}
+        ${line('Minimum SNR', (d) => `${fmt(d.minSnrDb)} dB`)}
+        ${line('Margin', (d) => `${fmt(d.marginDb)} dB`)}
+        ${line('Limited by', limit)}
+      </table>
+      <p class="note">Weaker direction: ${p.weaker === 'reverse' ? 'second column' : 'first column'}. Bearing ${fmt(p.bearingDeg, 0)}°, path loss ${fmt(p.pathLossDb)} dB.
+      ${p.lineOfSight ? (p.fresnel60Clear ? 'Line of sight is clear.' : 'Line of sight, but terrain or trees reach into the Fresnel zone.') : 'No line of sight.'}</p>
+      ${x.assumed.length ? `<p class="note">Assumed: ${esc(x.assumed.map(fieldName).join(', '))}.</p>` : ''}
+      ${list(p.warnings).map((w) => `<p class="note">${esc(w)}</p>`).join('')}`;
+  }
+
+  // --------------------------------------------------------------- render ---
+  function render(panel) {
+    const sites = ctx.project().sites;
+    if (!site(form.siteId)) form.siteId = sites[0]?.id ?? null;
+    if (!preset()) usePreset(site(form.siteId)?.modemPresetId);
+    panel.innerHTML = `<h3>Planner</h3>${renderForm()}${run ? renderResults() : ''}`;
+
+    const again = () => render(panel);
+    ctx.bind(panel.querySelector('#plan-form'), form, (key, value) => {
+      if (key === 'presetId') usePreset(value);
+      if (key === 'siteId' && site(value)?.modemPresetId && site(value).modemPresetId !== form.presetId) usePreset(site(value).modemPresetId);
+      if (RANGES[key]) {
+        ctx.keepInRange(form, key, ...RANGES[key]);
+        panel.querySelector(`[data-bind="${key}"]`).value = form[key];
+      } else if (key !== 'maxAgeDays') again();
+    });
+    for (const b of panel.querySelectorAll('[data-plan]')) b.addEventListener('click', () => { form.mode = b.dataset.plan; again(); });
+    for (const c of panel.querySelectorAll('[data-mesh]')) c.addEventListener('change', () => { if (c.checked) form.leftOut.delete(c.dataset.mesh); else form.leftOut.add(c.dataset.mesh); });
+    panel.querySelector('#plan-run').addEventListener('click', start);
+    if (!run) return;
+    panel.querySelector('#plan-nolink').addEventListener('change', (e) => { view.showNoLink = e.target.checked; drawMap(); });
+    panel.querySelector('#plan-clear').addEventListener('click', () => { reset(); again(); });
+    panel.querySelector('#plan-table').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      let focus = null;
+      if (b.dataset.sort) {
+        view.down = view.sort === b.dataset.sort ? !view.down : b.dataset.sort === 'margin';
+        view.sort = b.dataset.sort;
+        focus = `[data-sort="${view.sort}"]`;
+      } else if (b.dataset.row) {
+        view.open = view.open === +b.dataset.row ? null : +b.dataset.row;
+        resultMap?.select(view.open);
+        focus = `[data-row="${b.dataset.row}"]`;
+      } else view.all = true;
+      panel.querySelector('#plan-table').innerHTML = renderTable();
+      if (focus) panel.querySelector(focus).focus({ preventScroll: true });
+    });
+  }
+
+  function reset() {
+    run = view = null;
+    drawMap();
+  }
+
+  return { render, reset, projectChanged: drawMap };
+}
+
+const fieldName = (f) => FIELD_NAMES[f] ?? plainText(f) ?? 'other';
+
+const okPair = (x) => x && Object.hasOwn(CLASSES, x.class) && x.forward && x.reverse;
+const point = (lon, lat) => (Number.isFinite(lon) && Number.isFinite(lat) ? [lon, lat] : null);
+
+function reachRows(run) {
+  const from = run.sites.get(run.siteIds[0]).at;
+  return list(run.result.nodes).filter(okPair).map((n, i) => {
+    const to = point(n.lon, n.lat);
+    return { i, label: plainText(n.name) ?? plainText(n.id) ?? 'Unnamed node', approximate: n.positionApproximate === true, assumed: list(n.assumed).map(String), pair: n, from, to, markAt: to };
+  });
+}
+
+function meshRows(run) {
+  return list(run.result.pairs).filter(okPair).map((p, i) => {
+    const a = run.sites.get(p.siteA), b = run.sites.get(p.siteB);
+    const from = a?.at, to = b?.at;
+    return {
+      i, label: `${a?.name ?? p.siteA} ↔ ${b?.name ?? p.siteB}`, approximate: !!(a?.approximate || b?.approximate), assumed: [], pair: p, from, to,
+      markAt: from && to && [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2],
+    };
+  });
+}

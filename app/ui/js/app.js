@@ -14,6 +14,8 @@ import {
 import { bandCatalog, searchNodes, presetsFor, sensitivityFor, safeSources, closestOmni } from './nodes.js';
 import { esc, fmt } from './html.js';
 import { NETWORKS, initNodeLayers, matchHardware } from './layers.js';
+import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
+import { createPlanner } from './planner.js';
 
 // ---------------------------------------------------------------- state ----
 const AUTOSAVE_KEY = 'pathless.autosave';
@@ -63,8 +65,11 @@ function changed({ map = true, panel = false } = {}) {
   autosave();
   renderProblems();
   if (map) renderMap();
+  planner?.projectChanged();
   if (panel) renderPanel();
 }
+
+let planner = null; // web mode only
 
 // --------------------------------------------------------------- helpers ---
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -341,6 +346,7 @@ function renderPanel() {
     sites: renderSitesPanel,
     links: renderLinksPanel,
     coverage: renderCoveragePanel,
+    planner: (el) => planner.render(el),
     antennas: renderAntennasPanel,
     environment: renderEnvironmentPanel,
   }[state.tab])(panel);
@@ -825,6 +831,31 @@ const chart = new ProfileChart($('#profile-canvas'), $('#profile-tip'));
 $('#drawer-close').addEventListener('click', closeDrawer);
 function closeDrawer() { $('#drawer').classList.add('hidden'); }
 
+/** LoRa SNR and margin for a link whose sites have a modem preset. */
+function loraReport(r) {
+  const l = link(r.linkId);
+  const preset = (id) => state.nodeCatalog?.presets.find((p) => p.id === site(id)?.modemPresetId);
+  const a = l && preset(l.siteA), b = l && preset(l.siteB);
+  const p = a || b;
+  if (!p) return '';
+  if (a && b && (a.sf !== b.sf || a.bwKhz !== b.bwKhz)) {
+    return `<h4>LoRa signal</h4><p class="note unverified">These sites use different modem presets (${esc(a.name)} and ${esc(b.name)}), so they cannot hear each other.</p>`;
+  }
+  const ab = predictSignal(r.budgetAB.rxLevelDbm, p), ba = predictSignal(r.budgetBA.rxLevelDbm, p);
+  if (!ab || !ba) return '';
+  const words = { clear: '✓ Clear', marginal: '~ Marginal', noLink: '✕ No link' };
+  const line = (k, f) => `<tr><td>${k}</td><td class="num">${f(ab)}</td><td class="num">${f(ba)}</td></tr>`;
+  return `<h4>LoRa signal, ${esc(p.name)} (SF${esc(p.sf)}, ${esc(p.bwKhz)} kHz)</h4>
+    <table class="kv" id="lora-report">
+      <tr><td></td><td class="num">A → B</td><td class="num">B → A</td></tr>
+      ${line('Predicted SNR', (s) => (s.snrCapped ? `over ${REPORTED_SNR_CAP_DB} dB` : `${fmt(s.snrDb)} dB`))}
+      ${line('Minimum SNR', (s) => `${fmt(s.minSnrDb)} dB`)}
+      ${line('SNR margin', (s) => `${fmt(s.snrMarginDb)} dB`)}
+      ${line('Result', (s) => words[classify(s.snrMarginDb)])}
+    </table>
+    <p class="note">Assumes a ${NOISE_FIGURE_DB} dB noise figure and no extra noise at either site. Clear means 10 dB or more, a planning choice.${a && b ? '' : ' Only one site has a preset, so the other is assumed to match.'}</p>`;
+}
+
 function openDrawer(r) {
   $('#drawer').classList.remove('hidden');
   $('#drawer-title').textContent = `Path profile — ${r.siteA.name} ↔ ${r.siteB.name} · ${fmt(r.distanceKm, 2)} km · ${fmt(r.frequencyMhz, 1)} MHz`;
@@ -864,6 +895,7 @@ function openDrawer(r) {
     </table>
     <h4>Link budget A → B</h4><table class="kv">${b(r.budgetAB)}</table>
     <h4>Link budget B → A</h4><table class="kv">${b(r.budgetBA)}</table>
+    ${webConfig() ? loraReport(r) : ''}
     ${mw ? `
       <h4>Microwave availability (ITU-R P.530)</h4>
       <table class="kv">
@@ -1179,6 +1211,7 @@ function resetProject(p) {
   state.plan = null;
   state.coverageResult = null;
   state.nodeNotes = {};
+  planner?.reset();
   mapView.clearCoverage();
   renderLegend();
   closeDrawer();
@@ -1225,6 +1258,19 @@ async function initWeb(cfg) {
     const raw = await call('node_catalog');
     if (Array.isArray(raw?.nodes)) state.nodeCatalog = bandCatalog(raw, cfg);
   } catch { /* the site panel says the catalog is missing */ }
+  planner = createPlanner({
+    cfg, call, busy, unbusy, toast, bind, row, num, opts, keepInRange, mapView,
+    defaultFrequency: defaultFrequency(cfg),
+    project: () => state.project,
+    presets: () => state.nodeCatalog?.presets || [],
+    blocked: blockedByProblems,
+    open: () => switchTab('planner'),
+    afterRun: async () => {
+      if (state.tab === 'planner') renderPanel();
+      try { state.dataStatus = await call('data_status'); } catch { /* keep what is known */ }
+    },
+  });
+  $('#tabs [data-tab=planner]').classList.remove('hidden');
 }
 
 async function init() {
