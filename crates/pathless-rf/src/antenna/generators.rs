@@ -211,12 +211,12 @@ pub fn half_wave_dipole(f_mhz: f64) -> AntennaPattern {
     let mut p = base_pattern("Half-wave dipole".into(), f_mhz, DIPOLE_GAIN_DBI);
     p.polarization = "Vertical".into();
     p.comment = "Vertical lambda/2 dipole".into();
-    for i in 0..PATTERN_SAMPLES {
+    for (i, out) in p.vertical.iter_mut().enumerate() {
         let (el, _) = vertical_index_geometry(i);
         let th = (90.0 - el).to_radians();
         let s = th.sin();
         let e = if s.abs() < 1e-9 { 0.0 } else { ((std::f64::consts::FRAC_PI_2 * th.cos()).cos() / s).abs() };
-        p.vertical[i] = if e <= 1e-2 { 40.0 } else { (-20.0 * e.log10()).clamp(0.0, 40.0) as f32 };
+        *out = if e <= 1e-2 { 40.0 } else { (-20.0 * e.log10()).clamp(0.0, 40.0) as f32 };
     }
     p.v_beamwidth_deg = p.measured_v_beamwidth_deg();
     p
@@ -265,10 +265,10 @@ pub fn omni_collinear(f_mhz: f64, params: &OmniParams) -> AntennaPattern {
     p.polarization = "Vertical".into();
     p.electrical_tilt_deg = params.electrical_tilt_deg;
     p.comment = format!("ITU-R F.1336-5 omni ({:?} side-lobes), k={k}, theta3={theta3:.1} deg", params.sidelobe);
-    for i in 0..PATTERN_SAMPLES {
+    for (i, out) in p.vertical.iter_mut().enumerate() {
         let (el, _) = vertical_index_geometry(i);
         let te = electrically_tilted_elevation(el, params.electrical_tilt_deg);
-        p.vertical[i] = (-f1336_omni_relative(te, theta3, k, params.sidelobe)).max(0.0) as f32;
+        *out = (-f1336_omni_relative(te, theta3, k, params.sidelobe)).max(0.0) as f32;
     }
     p.h_beamwidth_deg = 360.0;
     p.v_beamwidth_deg = theta3;

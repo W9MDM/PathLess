@@ -7,6 +7,8 @@ pub mod clutter;
 pub mod coverage;
 pub mod dataset;
 pub mod link;
+pub mod lora;
+pub mod planner;
 pub mod project;
 pub mod propagation;
 pub mod render;

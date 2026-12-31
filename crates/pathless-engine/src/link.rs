@@ -20,6 +20,8 @@ use crate::propagation::{choose_method, elevation_angle_deg, Method, PathModel};
 /// Clutter within this distance of a terminal is left out of the profile; the
 /// terminal's own surroundings are handled by the P.2108 terminal loss.
 pub const TERMINAL_CLEAR_M: f64 = 100.0;
+/// Shorter paths are rejected.
+pub const MIN_PATH_M: f64 = 10.0;
 /// Profiles are sampled at the DEM resolution but never with more points than this.
 const MAX_PROFILE_POINTS: usize = 4000;
 /// Microwave availability is evaluated from this frequency up.
@@ -215,7 +217,7 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
     // Geometry and profile.
     let geo = geodesy::geodesic_inverse(pa, pb);
     let d_m = geo.distance_m;
-    if d_m < 10.0 {
+    if d_m < MIN_PATH_M {
         bail!("Sites are too close together");
     }
     let pixel_m = ds.resolution.approx_pixel_m();

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.3
+
+First step toward a browser version for 900 MHz LoRa mesh planning. These are
+engine features only; the screens for them come in a later version.
+
+- LoRa signal prediction: noise floor, SNR and margin from the spreading factor
+  and bandwidth.
+- Site planner engine: which known nodes a new site would reach, in both
+  directions, with a reason for every node that could not be checked.
+- Mesh engine: every link among up to 40 sites, which sites end up connected,
+  and which single site would split the network if it failed.
+
 ## 0.1.2
 
 First release.
