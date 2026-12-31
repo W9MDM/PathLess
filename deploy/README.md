@@ -1,0 +1,53 @@
+# Running the web server on a VM
+
+For a fresh Debian 13 VM (tested on amd64 with 8 cores and 8 GB of memory). The server listens on
+localhost, nginx is in front of it, and nothing here opens it to the internet.
+
+| File | Runs on | What it does |
+|---|---|---|
+| `install.sh` | the VM, as root, once | Packages, accounts, Rust, systemd unit, nginx |
+| `ship.sh` | your computer, per release | Sends a tagged release to the VM and installs it |
+| `update.sh` | the VM, started by `ship.sh` | Builds, switches over, checks health, rolls back on failure |
+| `pathless.service` | | systemd unit |
+| `nginx.conf` | | nginx site |
+
+## First install
+
+```sh
+scp -r deploy user@vm:/tmp/pathless-deploy
+ssh user@vm sudo bash /tmp/pathless-deploy/install.sh
+bash deploy/ship.sh user@vm v0.1.4
+```
+
+The terrain cache can be downloaded again, so it is worth keeping out of backups.
+Give the VM a second, empty disk and name it the first time:
+`sudo CACHE_DISK=/dev/disk/by-id/... bash /tmp/pathless-deploy/install.sh`. The
+script refuses a disk that already holds something.
+
+Then, on the VM, set the admin password and download the region's terrain (about
+9.4 GB for the default region at 1/3 arc-second):
+
+```sh
+sudo -u pathless bash -c 'read -rsp "Password: " P; printf %s "$P" | /opt/pathless/current/pathless-web set-admin-password --data-dir /var/lib/pathless'
+sudo systemd-run --unit pathless-prefetch --uid pathless --gid pathless \
+  /opt/pathless/current/pathless-web prefetch --data-dir /var/lib/pathless --resolution arcSecThird
+journalctl -fu pathless-prefetch
+```
+
+## Where things are
+
+| Path | |
+|---|---|
+| `/opt/pathless/current` | Link to the running release in `/opt/pathless/releases/<commit>` |
+| `/var/lib/pathless` | `pathless.db` (back this up) and `cache/` |
+| `/var/lib/pathless-build` | Build account's files; safe to empty |
+
+Logs: `journalctl -u pathless`. Health: `curl http://127.0.0.1:8080/api/health`.
+To go back to an earlier release, ship its tag again.
+
+## Public address
+
+Use a Cloudflare tunnel that points at `http://127.0.0.1:80`, so no port is opened.
+The admin page then stays private: nginx answers 404 to `/admin` and its API for
+any request that came through Cloudflare, and allows only private networks
+otherwise.
