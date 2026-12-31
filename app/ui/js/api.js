@@ -97,7 +97,7 @@ async function request(url, init) {
     const msg = typeof body?.error === 'string' && body.error ? body.error : `The server returned an error (${res.status})`;
     const loginRequired = res.status === 401 && body?.loginRequired === true;
     if (loginRequired) emit('login-required');
-    throw Object.assign(new Error(msg), { status: res.status, loginRequired, retryable: res.status === 429 || (res.status >= 500 && res.status !== 501) });
+    throw Object.assign(new Error(msg), { status: res.status, loginRequired, conflict: body?.conflict, retryable: res.status === 429 || (res.status >= 500 && res.status !== 501) });
   }
   return { status: res.status, body };
 }

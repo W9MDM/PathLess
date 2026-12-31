@@ -1,17 +1,18 @@
 //! Shared server state and housekeeping.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use pathless_engine::antennas::AntennaLibrary;
 use pathless_engine::DataManager;
 use tokio::sync::{RwLock, Semaphore};
 
-use crate::admin::AdminAuth;
+use crate::admin::{AdminAuth, Throttle};
 use crate::discord::{Discord, Endpoints};
 use crate::jobs::Queue;
 use crate::nodes::Nodes;
+use crate::saved;
 use crate::session::{MemoryBudget, Sessions};
 use crate::settings::Store;
 
@@ -30,6 +31,8 @@ pub struct AppState {
     pub admin: AdminAuth,
     pub discord: Discord,
     pub nodes: Nodes,
+    /// Saved-plan calls, counted per Discord user.
+    pub(crate) plan_calls: Mutex<Throttle<String>>,
     pub ui_dir: PathBuf,
     pub started: Instant,
 }
@@ -62,6 +65,7 @@ impl AppState {
             admin: AdminAuth::default(),
             discord: Discord::new(endpoints)?,
             nodes: Nodes::new(test_feed)?,
+            plan_calls: Mutex::new(Throttle::new(saved::CALLS_PER_USER, saved::CALLS_TOTAL)),
             ui_dir,
             started: Instant::now(),
         }))

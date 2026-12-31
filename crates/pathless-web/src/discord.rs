@@ -111,11 +111,20 @@ pub async fn gate(
     next.run(req).await
 }
 
-/// The display name of the logged-in caller.
-pub fn login_name(state: &AppState, headers: &HeaderMap) -> Option<String> {
+fn current_login(state: &AppState, headers: &HeaderMap) -> Option<Login> {
     let s = state.sessions.get(cookie(headers, SESSION_COOKIE)?)?;
     let d = s.data();
-    d.login.as_ref().map(|l| l.name.clone())
+    d.login.clone()
+}
+
+/// The display name of the logged-in caller.
+pub fn login_name(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    current_login(state, headers).map(|l| l.name)
+}
+
+/// The Discord id of the logged-in caller.
+pub fn login_id(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    current_login(state, headers).map(|l| l.user_id)
 }
 
 fn param(query: &str, name: &str) -> Option<String> {

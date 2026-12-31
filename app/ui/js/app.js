@@ -18,6 +18,7 @@ import { NETWORKS, initNodeLayers, matchHardware, plainText } from './layers.js'
 import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB } from './lora.js';
 import { createPlanner } from './planner.js';
 import { createLogin } from './login.js';
+import { createSavedPlans, planLink } from './saved.js';
 import { makeLink, readLink, hasSharedProject, LONG_LINK_CHARS } from './share.js';
 
 // ---------------------------------------------------------------- state ----
@@ -49,10 +50,18 @@ function loadAutosave() {
     const raw = localStorage.getItem(AUTOSAVE_KEY);
     if (!raw) return null;
     const p = JSON.parse(raw);
-    return webConfig() ? cleanProject(p, webConfig()).project : migrate(p);
+    return webConfig() ? cleanStored(p, webConfig()) : migrate(p);
   } catch { return null; }
 }
+/** A project this browser kept, with the saved plan it belongs to. */
+function cleanStored(raw, cfg) {
+  const { project } = cleanProject(raw, cfg);
+  const plan = planLink(raw);
+  if (plan) project._plan = plan;
+  return project;
+}
 function autosave() {
+  saved?.edited();
   try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(state.project)); return true; } catch { return false; /* storage unavailable */ }
 }
 function migrate(p) {
@@ -75,6 +84,7 @@ function changed({ map = true, panel = false } = {}) {
 
 let planner = null; // web mode only
 let login = null; // web mode only
+let saved = null; // web mode only, when this server keeps plans
 
 // --------------------------------------------------------------- helpers ---
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -445,6 +455,7 @@ function renderProjectPanel(panel) {
           ${ds.landcover ? `<tr><td>Land cover</td><td class="num">${ds.landcover.width} × ${ds.landcover.height} px</td></tr>` : ''}
         </table>` : '<p class="note">No terrain loaded yet.</p>'}
     </div>
+    ${saved && cfg.auth?.discord === true ? '<h3>My saved plans</h3><div class="card" id="saved-plans"></div>' : ''}
     ${cfg ? '' : `<h3>Cache</h3>
     <div class="card">
       <div id="cache-info" class="note">…</div>
@@ -455,6 +466,8 @@ function renderProjectPanel(panel) {
     4. Add links and analyze path profiles, or 5. Run coverage for a site. Environment settings
     (climate, ground, reliability, clutter heights) live under <b>Environment</b>.</p>`;
   bind(panel, p, () => { state.plan = null; changed({ map: false }); });
+  const plans = $('#saved-plans', panel);
+  if (plans) saved.mount(plans);
   $('#redraw-area', panel)?.addEventListener('click', () => setMode('drawArea'));
   $('#zoom-area', panel)?.addEventListener('click', () => mapView.fitTo(p.area));
   $('#clear-area', panel)?.addEventListener('click', () => { p.area = []; state.plan = null; changed({ panel: true }); });
@@ -1335,10 +1348,16 @@ async function openSharedProject() {
     showOpened(opened);
     return;
   }
+  askReplace({ title: 'Open the shared project?', from: 'This link holds', opened, replace: () => showOpened(opened) })
+    .addEventListener('close', finish, { once: true });
+}
+
+/** Ask before an opened project replaces the one that is open. Returns the dialog. */
+function askReplace({ title, from, opened, replace }) {
   const name = (p) => esc(plainText(p.name) ?? 'Untitled project');
   const box = shareDialog(`
-    <h2 id="share-title">Open the shared project?</h2>
-    <p>This link holds <b>${name(opened.project)}</b> (${contents(opened.project)}).</p>
+    <h2 id="share-title">${esc(title)}</h2>
+    <p>${esc(from)} <b>${name(opened.project)}</b> (${contents(opened.project)}).</p>
     <p>Opening it replaces the project you have open now, <b>${name(state.project)}</b> (${contents(state.project)}).</p>
     <div class="btnrow">
       <button class="primary" id="shared-keep" autofocus>Keep mine</button>
@@ -1347,8 +1366,21 @@ async function openSharedProject() {
     </div>`);
   $('#shared-keep', box).addEventListener('click', () => box.close());
   $('#shared-save', box).addEventListener('click', saveProject);
-  $('#shared-open', box).addEventListener('click', () => { box.close(); showOpened(opened); });
-  box.addEventListener('close', finish, { once: true });
+  $('#shared-open', box).addEventListener('click', () => { box.close(); replace(); });
+  return box;
+}
+
+function renameProject(name) {
+  state.project.name = name;
+  $('#project-name').value = name;
+  autosave();
+}
+
+/** Sites whose antenna was imported here, and sites whose antenna is not loaded at all. */
+function untravelledAntennas() {
+  const source = (s) => state.catalog.find((a) => a.id === s.antennaId)?.source;
+  const own = state.catalog.length ? state.project.sites.filter((s) => s.antennaId) : [];
+  return { imported: own.filter((s) => source(s) === 'user'), missing: own.filter((s) => !source(s)) };
 }
 
 function resetProject(p) {
@@ -1403,6 +1435,7 @@ function initLogin(cfg) {
     header: $('#account'),
     autosaved: autosave,
     work: () => (started ? { project: state.project, tab: state.tab } : null),
+    userChanged: () => saved?.userChanged(),
   });
   listen('login-required', login.ended);
   login.renderHeader();
@@ -1412,7 +1445,7 @@ function initLogin(cfg) {
 
 /** The project carried through a login, or null. */
 function keptProject(kept, cfg) {
-  try { return cleanProject(kept.project, cfg).project; } catch { return null; }
+  try { return cleanStored(kept.project, cfg); } catch { return null; }
 }
 
 async function initWeb(cfg) {
@@ -1453,6 +1486,18 @@ async function initWeb(cfg) {
       try { state.dataStatus = await call('data_status'); } catch { /* keep what is known */ }
     },
   });
+  // Servers without saved plans do not send this limit.
+  if (cfg.limits.maxPlanKb != null) {
+    saved = createSavedPlans({
+      cfg, call, toast, failed, showOpened, askReplace,
+      dialog: shareDialog,
+      project: () => state.project,
+      rename: renameProject,
+      keep: autosave,
+      signIn: login.signIn,
+      antennas: untravelledAntennas,
+    });
+  }
   // Servers without the planner commands do not send this limit.
   if (cfg.limits.maxPlannerKm != null) $('#tabs [data-tab=planner]').classList.remove('hidden');
   $('#btn-share').classList.remove('hidden');

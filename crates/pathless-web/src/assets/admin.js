@@ -62,6 +62,8 @@ function showDiscord(d) {
   ].join(' ');
 }
 
+const kb = (b) => `${Math.ceil(b / 1024).toLocaleString()} KB`;
+
 function showFeeds(feeds) {
   $('node-state').textContent = feeds.map((f) => {
     const when = f.updatedAt ? `last read ${f.updatedAt}` : 'not read yet';
@@ -85,7 +87,8 @@ async function loadUsers() {
         say(err.message);
       }
     });
-    return cells(u.name, u.id, u.firstLogin, u.lastLogin, button);
+    const plans = u.plans ? `${u.plans} (${kb(u.planBytes)})` : '0';
+    return cells(u.name, u.id, u.firstLogin, u.lastLogin, plans, button);
   }));
 }
 
@@ -98,7 +101,8 @@ async function load() {
   for (const i of $('login-settings').querySelectorAll('input, select')) i.value = o.settings[i.name];
   const mb = (b) => `${Math.round(b / 1e6).toLocaleString()} MB`;
   $('usage').textContent =
-    `Version ${o.version}. ${o.sessions} sessions, ${mb(o.memoryBytes)} in memory, ${mb(cache.bytes)} of cached tiles.`;
+    `Version ${o.version}. ${o.sessions} sessions, ${mb(o.memoryBytes)} in memory, ${mb(cache.bytes)} of cached tiles. `
+    + `${o.savedPlans.plans} saved plans of ${o.savedPlans.users} users, ${kb(o.savedPlans.bytes)}.`;
   for (const input of $('region').querySelectorAll('input')) {
     if (input.type === 'checkbox') input.checked = o.settings.region[input.name];
     else input.value = o.settings.region[input.name];

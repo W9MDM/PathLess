@@ -210,6 +210,12 @@ dialog.box img { height: 30px; margin-bottom: 14px; }
 dialog.box p { line-height: 1.45; }
 dialog.box input[type=text] { width: 100%; }
 #share-box { width: 480px; }
+
+/* saved plans */
+ul.saved-list { list-style: none; margin: 8px 0; padding: 0; max-height: 320px; overflow-y: auto; }
+ul.saved-list li { border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 7px 8px; margin-bottom: 6px; }
+ul.saved-list li.selected { border-color: var(--accent); }
+ul.saved-list .sub { color: var(--muted); font-size: 11.5px; }
 .plan-device { margin: 4px 0 10px; }
 .plan-device .node-search { margin-top: 6px; }
 table.plan .sub { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
