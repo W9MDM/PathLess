@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.6
+
+For the web version. The desktop app is unchanged.
+
+- Discord login. Once it is set up in the admin page, calculations, terrain
+  downloads and antenna imports need a login by default; the map stays open.
+  Only the Discord ID, display name and login times are stored. Admins can block
+  a user, and each user runs one job at a time.
+- Known Meshtastic and MeshCore nodes on the map, from a HopWatch server that an
+  admin names. Off until then.
+- Planner tab: which known nodes a new site would reach, and how a group of sites
+  connects.
+- LoRa signal figures (SNR and margin) in link results.
+- Links that carry a whole project in the address, to share a plan.
+- `deploy/`: keep the public out while a tunnel is already connected, with a
+  preview list for testing.
+
 ## 0.1.5
 
 Real node specs and more realistic predictions.

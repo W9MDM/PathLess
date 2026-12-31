@@ -56,3 +56,13 @@ To keep the public out while the tunnel is already connected, create
 `/etc/pathless/closed` on the VM (`sudo install -D /dev/null /etc/pathless/closed`).
 Visitors through Cloudflare then get "not open yet", and private networks still get
 in. Delete the file to open the site. nginx needs no reload either way.
+
+To test the closed site through its public address, for example a Discord login,
+list your own public address in `/etc/pathless/preview.conf` as `203.0.113.4 1;` and
+run `sudo systemctl reload nginx`. The admin page stays private all the same.
+
+## Backups
+
+Back up `/var/lib/pathless/pathless.db`. `pathless.key` in the same folder encrypts
+the stored Discord secret: keep a copy of it somewhere else, or type the secret in
+again after a restore.
