@@ -1411,7 +1411,8 @@ async function initWeb(cfg) {
       try { state.dataStatus = await call('data_status'); } catch { /* keep what is known */ }
     },
   });
-  $('#tabs [data-tab=planner]').classList.remove('hidden');
+  // Servers without the planner commands do not send this limit.
+  if (cfg.limits.maxPlannerKm != null) $('#tabs [data-tab=planner]').classList.remove('hidden');
   $('#btn-share').classList.remove('hidden');
   $('#btn-share').addEventListener('click', shareProject);
 }

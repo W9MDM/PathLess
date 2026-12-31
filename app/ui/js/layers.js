@@ -227,6 +227,8 @@ export async function initNodeLayers({ mapView, box, call, idle, addAsSite }) {
       const err = plainText(networks.find((x) => x?.id === id)?.error, 200);
       q(`[data-error="${id}"]`).textContent = err ? `${NETWORKS[id].label} problem: ${err}` : '';
     }
+    // A server without a node feed lists no networks, so there is nothing to choose.
+    box.classList.toggle('hidden', loadedAt > 0 && !networks.length && !nodes.length);
     const updated = Math.max(...networks.map((x) => Date.parse(x?.updatedAt)).filter(Number.isFinite));
     q('#nl-status').textContent = [
       failure && `Could not refresh: ${failure}${loadedAt ? ' Showing the last list.' : ''}`,
