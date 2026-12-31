@@ -1,11 +1,13 @@
-//! Combined coverage of many transmitters, on synthetic terrain.
+//! Combined coverage of many transmitters and best spots for new ones, on
+//! synthetic terrain.
 
 use pathless_data::{geodesy, BBox, DemResolution, GeoTransform, LatLon, Raster};
 use pathless_engine::antennas::AntennaLibrary;
 use pathless_engine::coverage::{self, CoverageGrid, NetworkRequest};
 use pathless_engine::dataset::Dataset;
-use pathless_engine::planner::TargetNode;
+use pathless_engine::planner::{RadioSettings, TargetNode};
 use pathless_engine::project::{Project, Site};
+use pathless_engine::spots::{self, NewNode, SpotsRequest, SpotsResult};
 use serde_json::json;
 
 const PX: f64 = 1.0 / 3600.0;
@@ -92,6 +94,106 @@ fn each_cell_holds_the_strongest_node() {
         assert!(same(*v, best), "cell {i}: {v} is not {best}");
     }
     assert!(coverage::network(&p, &ds, &lib, &request(area, &[], &nodes[4..]), |_| {}).is_err());
+}
+
+const AREA: BBox = BBox { min_lon: -87.28, min_lat: 41.40, max_lon: -86.98, max_lat: 41.60 };
+const NEW: NewNode = NewNode { antenna_height_m: 10.0, antenna_gain_dbi: 2.0, tx_power_dbm: 22.0 };
+
+fn radio() -> RadioSettings {
+    serde_json::from_value(json!({"frequencyMhz": 906.875, "sf": 11, "bwKhz": 250})).unwrap()
+}
+
+fn find(ds: &Dataset, nodes: &[TargetNode], change: impl FnOnce(&mut SpotsRequest)) -> anyhow::Result<SpotsResult> {
+    let radio = radio();
+    let mut request = SpotsRequest {
+        area: AREA,
+        sites: &[],
+        nodes,
+        radio: &radio,
+        new_node: NEW,
+        count: 3,
+        margin_db: 10.0,
+        built_up_only: false,
+        must_connect: true,
+    };
+    change(&mut request);
+    spots::find(&project(100.0, 15.0), ds, &AntennaLibrary::load(None).unwrap(), &request, |_| {})
+}
+
+#[test]
+fn spots_fill_gaps_and_link_up() {
+    let ds = dataset();
+    let nodes = [node(1, 41.45, -87.24, 22.0)];
+    let r = find(&ds, &nodes, |_| {}).unwrap();
+    assert_eq!((r.spots.len(), r.used), (3, 1), "{:?}", r.warnings);
+    let gains: Vec<f64> = r.spots.iter().map(|s| s.added_pct).collect();
+    assert!(gains.iter().all(|g| *g > 0.0), "{gains:?}");
+    assert!((r.covered_before_pct + gains.iter().sum::<f64>() - r.covered_after_pct).abs() < 1e-9);
+    for s in &r.spots {
+        assert!(s.links > 0 && s.best_links[0].margin_db >= 10.0 && AREA.contains(LatLon::new(s.lat, s.lon)));
+    }
+
+    // The gain is what combined coverage shows once the spot is a node.
+    let share = |nodes: &[TargetNode]| {
+        let mut p = project(r.resolution_m, 15.0);
+        p.coverage.legend = serde_json::from_value(json!([{"value": r.min_level_dbm, "color": "#000000"}])).unwrap();
+        let lib = AntennaLibrary::load(None).unwrap();
+        coverage::network(&p, &ds, &lib, &request(AREA, &[], nodes), |_| {}).unwrap().1.covered_pct
+    };
+    let placed = |s: &spots::Spot| TargetNode { antenna_height_m: 10.0, ..node(9, s.lat, s.lon, 22.0) };
+    assert!((share(&nodes) - r.covered_before_pct).abs() < 1e-9);
+    let all: Vec<_> = nodes.iter().cloned().chain(r.spots.iter().map(placed)).collect();
+    assert!((share(&all) - r.covered_after_pct).abs() < 0.1, "{} {}", share(&all), r.covered_after_pct);
+}
+
+#[test]
+fn spots_need_a_link_only_when_asked() {
+    let ds = dataset();
+    // The only node is a whisper: nothing can link to it.
+    let quiet = [node(1, 41.45, -87.24, -60.0)];
+    let r = find(&ds, &quiet, |_| {}).unwrap();
+    assert!(r.spots.is_empty() && r.warnings[0].contains("No place"), "{:?}", r.warnings);
+    let r = find(&ds, &quiet, |q| q.must_connect = false).unwrap();
+    assert!(r.spots.len() == 3 && r.spots[0].added_pct > 5.0);
+    let r = find(&ds, &[], |q| (q.must_connect, q.count) = (false, 1)).unwrap();
+    assert_eq!((r.used, r.covered_before_pct), (0, 0.0));
+}
+
+#[test]
+fn water_and_open_country_can_be_left_out() {
+    let mut ds = dataset();
+    let landcover = ds.landcover.as_mut().unwrap();
+    for (i, class) in landcover.data.iter_mut().enumerate() {
+        let (x, y) = (i % N, i / N);
+        *class = if x > 900 {
+            11
+        } else if (300..500).contains(&x) && (500..800).contains(&y) {
+            22
+        } else {
+            82
+        };
+    }
+    let r = find(&ds, &[], |q| (q.must_connect, q.count) = (false, 1)).unwrap();
+    assert!(r.spots[0].lon < -87.3 + 901.0 * PX, "not in the lake");
+    let town = find(&ds, &[], |q| (q.must_connect, q.count, q.built_up_only) = (false, 1, true)).unwrap();
+    assert!(town.spots[0].added_pct > 60.0, "a small town is covered from one spot: {}", town.spots[0].added_pct);
+    assert!(town.spots[0].added_km2 < r.spots[0].added_km2);
+    ds.landcover = None;
+    assert!(find(&ds, &[], |q| q.built_up_only = true).is_err());
+}
+
+#[test]
+#[ignore = "prints speed"]
+fn show_spot_speed() {
+    let ds = dataset();
+    for count in [1, 30, 200] {
+        let spot = |i: usize, k: f64| (i as f64 * k).fract();
+        let nodes: Vec<_> =
+            (0..count).map(|i| node(i, 41.31 + 0.38 * spot(i, 0.618), -87.29 + 0.38 * spot(i, 0.7548), 10.0)).collect();
+        let r = find(&ds, &nodes, |q| q.count = 5).unwrap();
+        let gains: Vec<_> = r.spots.iter().map(|s| s.added_pct.round()).collect();
+        println!("{count} nodes: {} ms, {} places, {:.0}% {gains:?}", r.compute_ms, r.candidates, r.covered_before_pct);
+    }
 }
 
 /// `cargo test --release -p pathless-engine --test network -- --ignored --nocapture`

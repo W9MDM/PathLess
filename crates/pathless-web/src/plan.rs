@@ -1,5 +1,5 @@
 //! Planner jobs: which known nodes a site would reach, how a set of sites link
-//! up, and what a whole network covers. Each job loads the terrain it needs beside whatever the visitor has
+//! up, what a whole network covers, and where new nodes would help it most. Each job loads the terrain it needs beside whatever the visitor has
 //! loaded, and drops it when it is done.
 
 use std::collections::HashMap;
@@ -13,7 +13,8 @@ use pathless_engine::coverage::{self, NetworkRequest};
 use pathless_engine::dataset::{self, Dataset};
 use pathless_engine::lora::Modem;
 use pathless_engine::planner::{self, MeshRequest, RadioSettings, ReachRequest, TargetNode};
-use pathless_engine::project::{CoverageOutput, DemChoice, Project};
+use pathless_engine::project::{CoverageOutput, DemChoice, Project, Site};
+use pathless_engine::spots::{self, NewNode, SpotsRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -384,10 +385,11 @@ pub async fn plan_mesh(
     })
 }
 
+/// The known nodes in and around an area, and optionally the project's sites.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkCoverage {
-    /// Area to map: west, south, east, north.
+pub struct NetworkArea {
+    /// West, south, east, north.
     bbox: [f64; 4],
     #[serde(flatten)]
     known: Known,
@@ -396,62 +398,79 @@ pub struct NetworkCoverage {
     include_sites: bool,
 }
 
+struct Network {
+    area: BBox,
+    counts: HashMap<&'static str, usize>,
+    sites: Vec<Site>,
+    targets: Vec<TargetNode>,
+    terrain: Terrain,
+    notes: Vec<String>,
+}
+
+impl NetworkArea {
+    /// Everything that transmits within the coverage radius of the area, and
+    /// the terrain needed for it.
+    async fn gather(&self, state: &Arc<AppState>, project: Project) -> ApiResult<Network> {
+        let s = state.store.get();
+        let radius_m = project.coverage.max_radius_km * 1000.0;
+        let checked = || -> Result<BBox, String> {
+            validate::project(&project, &s)?;
+            validate::band("Coverage frequency", project.coverage.frequency_mhz)?;
+            self.known.check()?;
+            let [west, south, east, north] = self.bbox;
+            let mut area = BBox::new(west, south, east, north);
+            if !area.is_valid() {
+                return Err("The area to map is not valid".into());
+            }
+            if s.region.enabled {
+                area = area.intersection(&s.region.outer()).ok_or(format!("This area is outside {}", s.region.name))?;
+            }
+            let km2 = area.area_km2();
+            if km2 > s.max_area_km2 {
+                let most = s.max_area_km2;
+                return Err(format!("This area is {km2:.0} km2, the limit is {most:.0} km2. Zoom in and try again"));
+            }
+            Ok(area)
+        };
+        let area = checked().map_err(ApiError::bad)?;
+        let around = area.expand_m(radius_m);
+        let found = self.known.find(state, |p| around.contains(p)).await?;
+        let count = |network: &str| found.iter().filter(|n| n.network == network).count();
+        let counts = nodes::networks().map(|n| (n, count(n))).collect();
+        let own = if self.include_sites { project.sites.as_slice() } else { &[] };
+        let sites: Vec<Site> = own.iter().filter(|x| around.contains(LatLon::new(x.lat, x.lon))).cloned().collect();
+        let approximate = found.iter().filter(|n| n.position_approximate).count();
+        let corners = [LatLon::new(area.min_lat, area.min_lon), LatLon::new(area.max_lat, area.max_lon)];
+        let places = found.iter().map(|n| (n.lat, n.lon)).chain(sites.iter().map(|x| (x.lat, x.lon)));
+        let points: Vec<LatLon> = places.map(|(lat, lon)| LatLon::new(lat, lon)).chain(corners).collect();
+        let terrain = terrain(project, &points, &s)
+            .map_err(|_| ApiError::bad("This covers too large an area. Zoom in or lower the distance for each node"))?;
+        let targets: Vec<TargetNode> = self.known.targets(found).into_iter().map(|(t, _)| t).collect();
+        let mut notes: Vec<String> = catalog_note(&targets).into_iter().collect();
+        if approximate > 0 {
+            notes.push(format!("{approximate} nodes have approximate positions, so the map is rough around them"));
+        }
+        Ok(Network { area, counts, sites, targets, terrain, notes })
+    }
+}
+
 /// Coverage of all known nodes together: the strongest signal at each place.
 /// The receiver, frequency, distance, resolution and legend are the project's
 /// coverage settings.
 pub async fn network_coverage(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    ApiJson(Args { project, request: r }): ApiJson<Args<NetworkCoverage>>,
+    ApiJson(Args { project, request }): ApiJson<Args<NetworkArea>>,
 ) -> ApiResult<Response> {
     let s = state.store.get();
-    let radius_m = project.coverage.max_radius_km * 1000.0;
-    let checked = || -> Result<BBox, String> {
-        validate::project(&project, &s)?;
-        validate::band("Coverage frequency", project.coverage.frequency_mhz)?;
-        r.known.check()?;
-        if project.coverage.output != CoverageOutput::RxDbm {
-            return Err("Combined coverage only shows received level".into());
-        }
-        let [west, south, east, north] = r.bbox;
-        let mut area = BBox::new(west, south, east, north);
-        if !area.is_valid() {
-            return Err("The area to map is not valid".into());
-        }
-        if s.region.enabled {
-            area = area.intersection(&s.region.outer()).ok_or(format!("This area is outside {}", s.region.name))?;
-        }
-        let km2 = area.area_km2();
-        if km2 > s.max_area_km2 {
-            let most = s.max_area_km2;
-            return Err(format!("This area is {km2:.0} km2, the limit is {most:.0} km2. Zoom in and try again"));
-        }
-        Ok(area)
-    };
-    let area = checked().map_err(ApiError::bad)?;
-    let around = area.expand_m(radius_m);
-    let found = r.known.find(&state, |p| around.contains(p)).await?;
-
-    let count = |network: &str| found.iter().filter(|n| n.network == network).count();
-    let counts: HashMap<&str, usize> = nodes::networks().map(|n| (n, count(n))).collect();
-    let sites: Vec<_> = if r.include_sites { project.sites.clone() } else { Vec::new() };
-    let sites: Vec<_> = sites.into_iter().filter(|x| around.contains(LatLon::new(x.lat, x.lon))).collect();
-    if found.is_empty() && sites.is_empty() {
+    if project.coverage.output != CoverageOutput::RxDbm {
+        return Err(ApiError::bad("Combined coverage only shows received level"));
+    }
+    let Network { area, counts, sites, targets, terrain, notes } = request.gather(&state, project).await?;
+    if targets.is_empty() && sites.is_empty() {
         return Err(ApiError::bad(
             "No nodes are in or near this area. Move the map, or include nodes heard longer ago",
         ));
-    }
-    let approximate = found.iter().filter(|n| n.position_approximate).count();
-    let corners = [LatLon::new(area.min_lat, area.min_lon), LatLon::new(area.max_lat, area.max_lon)];
-    let places = found.iter().map(|n| (n.lat, n.lon)).chain(sites.iter().map(|x| (x.lat, x.lon)));
-    let points: Vec<LatLon> = places.map(|(lat, lon)| LatLon::new(lat, lon)).chain(corners).collect();
-    let terrain = terrain(project, &points, &s)
-        .map_err(|_| ApiError::bad("This covers too large an area. Zoom in or lower the distance for each node"))?;
-
-    let targets: Vec<TargetNode> = r.known.targets(found).into_iter().map(|(t, _)| t).collect();
-    let mut notes: Vec<String> = catalog_note(&targets).into_iter().collect();
-    if approximate > 0 {
-        notes.push(format!("{approximate} nodes have approximate positions, so the map is rough around them"));
     }
     let max_cells = s.max_coverage_cells as usize;
     let antennas = library(&state, &headers);
@@ -471,6 +490,68 @@ pub async fn network_coverage(
         network["nodes"] = json!(counts);
         network["sites"] = json!(sites.len());
         result["network"] = network;
+        Ok(result)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindSpots {
+    #[serde(flatten)]
+    network: NetworkArea,
+    radio: RadioSettings,
+    new_node: NewNode,
+    count: usize,
+    margin_db: f64,
+    #[serde(default)]
+    built_up_only: bool,
+    #[serde(default)]
+    must_connect: bool,
+}
+
+/// Where new nodes would cover the most of what the known nodes do not. The
+/// receiver and distance are the project's coverage settings.
+pub async fn find_spots(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ApiJson(Args { mut project, request: r }): ApiJson<Args<FindSpots>>,
+) -> ApiResult<Response> {
+    let checked = || -> Result<(), String> {
+        validate::band("Radio frequency", r.radio.frequency_mhz)?;
+        Modem { sf: r.radio.sf, bw_khz: r.radio.bw_khz }.validate().map_err(|e| e.to_string())?;
+        validate::range("New antenna height (m)", r.new_node.antenna_height_m, 0.0, 1_000.0)?;
+        validate::range("New antenna gain (dBi)", r.new_node.antenna_gain_dbi, -50.0, 60.0)?;
+        validate::range("New transmit power (dBm)", r.new_node.tx_power_dbm, -50.0, 80.0)?;
+        validate::range("Safety margin (dB)", r.margin_db, 0.0, 60.0)?;
+        if !(1..=spots::MAX_SPOTS).contains(&r.count) {
+            return Err(format!("Look for 1 to {} spots", spots::MAX_SPOTS));
+        }
+        Ok(())
+    };
+    checked().map_err(ApiError::bad)?;
+    project.coverage.frequency_mhz = r.radio.frequency_mhz;
+    let Network { area, counts, sites, targets, terrain, notes } = r.network.gather(&state, project).await?;
+    if r.must_connect && targets.is_empty() && sites.is_empty() {
+        return Err(ApiError::bad("No nodes are in or near this area to link to. Allow spots without a link"));
+    }
+    let antennas = library(&state, &headers);
+    submit(&state, &headers, Kind::Coverage, terrain, notes, move |project, ds, job, _| {
+        let site_refs: Vec<_> = sites.iter().collect();
+        let request = SpotsRequest {
+            area,
+            sites: &site_refs,
+            nodes: &targets,
+            radio: &r.radio,
+            new_node: r.new_node,
+            count: r.count,
+            margin_db: r.margin_db,
+            built_up_only: r.built_up_only,
+            must_connect: r.must_connect,
+        };
+        let result = spots::find(project, ds, &antennas, &request, |p| job.set_progress(p))?;
+        let mut result = serde_json::to_value(result)?;
+        result["nodes"] = json!(counts);
+        result["sites"] = json!(sites.len());
         Ok(result)
     })
 }

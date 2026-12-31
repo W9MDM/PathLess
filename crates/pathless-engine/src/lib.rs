@@ -13,5 +13,6 @@ pub mod planner;
 pub mod project;
 pub mod propagation;
 pub mod render;
+pub mod spots;
 
 pub use pathless_data::{DataManager, Progress};

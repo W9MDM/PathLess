@@ -85,7 +85,7 @@ fn in_polygon(poly: &[LatLon], p: LatLon) -> bool {
 }
 
 #[derive(Default)]
-struct Scratch {
+pub(crate) struct Scratch {
     terrain: Vec<f64>,
     clutter: Vec<f64>,
     classes: Vec<u8>,
@@ -95,35 +95,35 @@ struct Scratch {
 }
 
 /// One transmitting station with everything that is the same for every cell.
-struct Transmitter {
+pub(crate) struct Transmitter {
     at: LatLon,
     height_m: f64,
     amsl_m: f64,
     terminal_db: f64,
     /// Power into the antenna, plus any gain on top of the pattern.
-    power_dbm: f64,
+    pub power_dbm: f64,
     pattern: AntennaPattern,
     azimuth_deg: f64,
     downtilt_deg: f64,
-    model: PathModel,
+    pub model: PathModel,
 }
 
 /// What every path in one run has in common.
-struct Paths<'a> {
-    project: &'a Project,
+pub(crate) struct Paths<'a> {
+    pub project: &'a Project,
     ds: &'a Dataset,
     method: Method,
     itu_clutter: bool,
 }
 
 impl<'a> Paths<'a> {
-    fn new(project: &'a Project, ds: &'a Dataset) -> Self {
+    pub fn new(project: &'a Project, ds: &'a Dataset) -> Self {
         let f = project.coverage.frequency_mhz;
         let method = choose_method(project.env.model, f, false);
         Paths { project, ds, method, itu_clutter: clutter::uses_itu(&project.env, method, f) }
     }
 
-    fn transmitter(&self, site: &Site, extra_gain_dbi: f64, lib: &AntennaLibrary) -> anyhow::Result<Transmitter> {
+    pub fn transmitter(&self, site: &Site, extra_gain_dbi: f64, lib: &AntennaLibrary) -> anyhow::Result<Transmitter> {
         let (project, ds) = (self.project, self.ds);
         let cov = &project.coverage;
         let f = cov.frequency_mhz;
@@ -144,7 +144,7 @@ impl<'a> Paths<'a> {
 
     /// Path loss to `p`, `d` metres away, and the level an isotropic antenna
     /// would receive there.
-    fn evaluate(&self, tx: &Transmitter, p: LatLon, d: f64, s: &mut Scratch) -> Option<(f64, f64)> {
+    pub fn evaluate(&self, tx: &Transmitter, p: LatLon, d: f64, s: &mut Scratch) -> Option<(f64, f64)> {
         let (project, ds) = (self.project, self.ds);
         let cov = &project.coverage;
         let n = ((d / ds.resolution.approx_pixel_m()).ceil() as usize + 1).clamp(2, MAX_PROFILE_POINTS);
@@ -220,7 +220,7 @@ impl<P: Fn(Progress)> Rows<P> {
 }
 
 /// Columns and rows of `res_m` cells that fill `region`.
-fn grid_size(region: &BBox, res_m: f64) -> (usize, usize) {
+pub(crate) fn grid_size(region: &BBox, res_m: f64) -> (usize, usize) {
     let w = region.width_deg() * M_PER_DEG_LAT * region.center().lat.to_radians().cos() / res_m;
     let h = region.height_deg() * M_PER_DEG_LAT / res_m;
     ((w.ceil() as usize).max(1), (h.ceil() as usize).max(1))
@@ -319,7 +319,7 @@ pub fn run(
 /// Paths [`network`] works out at most; a larger job gets a coarser grid.
 const MAX_NETWORK_PATHS: f64 = 6_000_000.0;
 /// How far the models can come out below free-space loss, dB, with some to spare.
-const BELOW_FREE_SPACE_DB: f64 = 6.0;
+pub(crate) const BELOW_FREE_SPACE_DB: f64 = 6.0;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

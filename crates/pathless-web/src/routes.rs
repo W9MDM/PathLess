@@ -505,6 +505,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/plan_reach", post(plan::plan_reach))
         .route("/plan_mesh", post(plan::plan_mesh))
         .route("/network_coverage", post(plan::network_coverage))
+        .route("/find_spots", post(plan::find_spots))
         .route("/import_antenna", post(import_antenna))
         .route_layer(gate(LoginRequired::Compute));
     let read = Router::new()

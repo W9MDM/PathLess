@@ -142,6 +142,47 @@ async fn combined_coverage_maps_every_node_near_the_area() {
     assert_eq!(info["nodes"], json!({"meshtastic": 0, "meshcore": 1}));
 }
 
+fn spots(change: impl FnOnce(&mut Value)) -> Value {
+    network(|_, r| {
+        r["radio"] = radio(906.875);
+        r["newNode"] = json!({"antennaHeightM": 10, "antennaGainDbi": 2, "txPowerDbm": 22});
+        r["count"] = json!(2);
+        r["marginDb"] = json!(10);
+        r["mustConnect"] = json!(true);
+        change(r);
+    })
+}
+
+#[tokio::test]
+async fn spots_are_found_for_the_known_network() {
+    let s = with_nodes().await;
+    let r = s.post("find_spots", "", spots(|r| r["marginDb"] = json!(30))).await;
+    let me = r.cookie();
+    let job = s.finish(&r, &me).await;
+    assert_eq!(job["state"], "done", "{job}");
+    let result = &job["result"];
+    assert_eq!((&result["used"], &result["nodes"]["meshtastic"]), (&json!(3), &json!(2)), "{result}");
+    assert!(result["coveredBeforePct"].as_f64() <= result["coveredAfterPct"].as_f64());
+    assert!(result["imageDataUrl"].as_str().unwrap().starts_with("data:image/png"));
+    assert!(warned(result, "about 31 m"));
+    assert_eq!(s.state.memory.used(), 0);
+
+    type Change = fn(&mut Value);
+    let bad: [(Change, &str); 6] = [
+        (|r| r["radio"] = radio(433.0), "902 to 928 MHz"),
+        (|r| r["count"] = json!(6), "1 to 5"),
+        (|r| r["marginDb"] = json!(-1), "margin"),
+        (|r| r["newNode"]["txPowerDbm"] = json!(500), "transmit power"),
+        (|r| r["bbox"] = json!([-88.0, 38.0, -85.0, 41.7]), "Zoom in"),
+        (|r| r["bbox"] = json!([-86.0, 38.5, -85.9, 38.6]), "Allow spots without a link"),
+    ];
+    for (change, text) in bad {
+        let r = s.post("find_spots", "", spots(change)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(r.error().contains(text), "{} / {text}", r.error());
+    }
+}
+
 #[tokio::test]
 async fn combined_coverage_requests_are_checked() {
     let s = with_nodes().await;

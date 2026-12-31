@@ -57,11 +57,11 @@ fn default_noise_figure() -> f64 {
 }
 
 impl RadioSettings {
-    fn modem(&self) -> Modem {
+    pub(crate) fn modem(&self) -> Modem {
         Modem { sf: self.sf, bw_khz: self.bw_khz }
     }
 
-    fn noise(&self, rise_db: Option<f64>) -> Noise {
+    pub(crate) fn noise(&self, rise_db: Option<f64>) -> Noise {
         Noise { noise_figure_db: self.noise_figure_db, noise_rise_db: rise_db.unwrap_or(self.noise_rise_db) }
     }
 
@@ -98,6 +98,22 @@ pub struct TargetNode {
 }
 
 impl TargetNode {
+    pub(crate) fn at(name: String, p: LatLon, height_m: f64, gain_dbi: f64, tx_power_dbm: f64) -> Self {
+        TargetNode {
+            id: name.clone(),
+            name,
+            lat: p.lat,
+            lon: p.lon,
+            antenna_height_m: height_m,
+            antenna_gain_dbi: gain_dbi,
+            tx_power_dbm,
+            rx_sensitivity_dbm: None,
+            noise_rise_db: None,
+            position_approximate: false,
+            assumed: Vec::new(),
+        }
+    }
+
     /// The node as a site with no antenna pattern and no losses. Its antenna
     /// gain has to be added on top.
     pub(crate) fn as_site(&self) -> Site {
@@ -439,13 +455,34 @@ fn evaluate(
     })
 }
 
+/// Checks single links between sites, each given with extra antenna gain.
+pub(crate) struct Linker<'a> {
+    base: Project,
+    radio: &'a RadioSettings,
+    ds: &'a Dataset,
+    lib: &'a AntennaLibrary,
+}
+
+impl<'a> Linker<'a> {
+    pub fn new(project: &Project, radio: &'a RadioSettings, ds: &'a Dataset, lib: &'a AntennaLibrary) -> Self {
+        Linker { base: base_project(project), radio, ds, lib }
+    }
+
+    /// Margin of the weaker direction, or `None` when the link cannot be worked out.
+    pub fn margin_db(&self, a: (&Site, f64), b: (&Site, f64)) -> Option<f64> {
+        let end =
+            |(site, extra_gain_dbi)| End { site, extra_gain_dbi, sensitivity_dbm: None, noise: self.radio.noise(None) };
+        evaluate(&self.base, self.radio, self.ds, self.lib, &end(a), &end(b)).ok().map(|r| r.margin_db)
+    }
+}
+
 fn base_project(project: &Project) -> Project {
     let mut p = Project { sites: Vec::new(), links: Vec::new(), area: Vec::new(), ..project.clone() };
     p.coverage.legend.clear();
     p
 }
 
-struct Reporter<'a, F> {
+pub(crate) struct Reporter<'a, F> {
     progress: &'a F,
     done: AtomicUsize,
     total: usize,
@@ -453,7 +490,7 @@ struct Reporter<'a, F> {
 }
 
 impl<'a, F: Fn(Progress) + Send + Sync> Reporter<'a, F> {
-    fn start(progress: &'a F, total: usize, message: &'static str) -> Self {
+    pub fn start(progress: &'a F, total: usize, message: &'static str) -> Self {
         let r = Reporter { progress, done: AtomicUsize::new(0), total, message };
         r.send(0);
         r
@@ -469,7 +506,7 @@ impl<'a, F: Fn(Progress) + Send + Sync> Reporter<'a, F> {
         });
     }
 
-    fn tick(&self) {
+    pub fn tick(&self) {
         let done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
         if done.is_multiple_of((self.total / 50).max(1)) {
             self.send(done);

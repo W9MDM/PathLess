@@ -242,8 +242,16 @@ async fn one_job_per_user_across_browsers() {
 async fn policy_decides_what_needs_a_login() {
     let site = Site::new().await;
     let s = &site.s;
-    let compute =
-        ["fetch_data", "run_coverage", "analyze_link", "import_antenna", "plan_reach", "plan_mesh", "network_coverage"];
+    let compute = [
+        "fetch_data",
+        "run_coverage",
+        "analyze_link",
+        "import_antenna",
+        "plan_reach",
+        "plan_mesh",
+        "network_coverage",
+        "find_spots",
+    ];
     let open = ["plan_data", "node_catalog", "antenna_catalog", "data_status"];
     let gated = async |commands: &[&str]| {
         let mut n = 0;
@@ -252,13 +260,13 @@ async fn policy_decides_what_needs_a_login() {
         }
         n
     };
-    assert_eq!((gated(&compute).await, gated(&open).await), (7, 0));
+    assert_eq!((gated(&compute).await, gated(&open).await), (8, 0));
     let set = |login_required| {
         let settings = Settings { login_required, ..(*s.state.store.get()).clone() };
         s.state.store.save(settings).unwrap();
     };
     set(LoginRequired::All);
-    assert_eq!((gated(&compute).await, gated(&open).await), (7, 4));
+    assert_eq!((gated(&compute).await, gated(&open).await), (8, 4));
     assert!(needs_login(&s.get("/api/jobs/x", "").await));
     assert_eq!(s.post("web_config", "", json!({})).await.status, StatusCode::OK);
     set(LoginRequired::None);
