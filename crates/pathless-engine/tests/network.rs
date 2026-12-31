@@ -3,7 +3,7 @@
 use pathless_data::{geodesy, BBox, DemResolution, GeoTransform, LatLon, Raster};
 use pathless_engine::antennas::AntennaLibrary;
 use pathless_engine::coverage::{self, CoverageGrid, NetworkRequest};
-use pathless_engine::dataset::Dataset;
+use pathless_engine::dataset::{Dataset, Surface};
 use pathless_engine::planner::TargetNode;
 use pathless_engine::project::{Project, Site};
 use serde_json::json;
@@ -24,6 +24,20 @@ fn dataset() -> Dataset {
         }
     }
     Dataset { bbox: dem.bbox(), resolution: DemResolution::ArcSec1, dem, landcover: Some(landcover), surface: None }
+}
+
+/// Woods where the land cover says so, and a house in every third other cell.
+fn surface(ds: &Dataset) -> Surface {
+    let mut height_m = Raster::filled(N, N, ds.dem.geo, 0.3f32, None);
+    let mut building_pct = Raster::filled(N, N, ds.dem.geo, 0u8, None);
+    for (i, class) in ds.landcover.as_ref().unwrap().data.iter().enumerate() {
+        if *class == 41 {
+            height_m.data[i] = 15.0;
+        } else if i % 3 == 0 {
+            (height_m.data[i], building_pct.data[i]) = (1.5, 20);
+        }
+    }
+    Surface { height_m, building_pct: Some(building_pct) }
 }
 
 fn project(resolution_m: f64, radius_km: f64) -> Project {
@@ -98,19 +112,26 @@ fn each_cell_holds_the_strongest_node() {
 #[test]
 #[ignore = "prints speed"]
 fn show_speed() {
-    let (ds, lib) = (dataset(), AntennaLibrary::load(None).unwrap());
+    let (mut ds, lib) = (dataset(), AntennaLibrary::load(None).unwrap());
     let area = BBox::new(-87.29, 41.31, -86.91, 41.69);
-    for count in [10, 100, 400] {
-        let spot = |i: usize, k: f64| (i as f64 * k).fract();
-        let nodes: Vec<_> =
-            (0..count).map(|i| node(i, 41.31 + 0.38 * spot(i, 0.618), -87.29 + 0.38 * spot(i, 0.7548), 22.0)).collect();
-        for radius in [10.0, 25.0] {
-            let (_, s, i) =
-                coverage::network(&project(50.0, radius), &ds, &lib, &request(area, &[], &nodes), |_| {}).unwrap();
-            println!(
-                "{count} nodes, {radius} km: {} ms, {} m cells, {:.0}%",
-                s.compute_ms, i.resolution_m, s.covered_pct
-            );
+    for measured in [false, true] {
+        if measured {
+            ds.surface = Some(surface(&ds));
+            println!("with measured heights:");
+        }
+        for count in [10, 100, 400] {
+            let spot = |i: usize, k: f64| (i as f64 * k).fract();
+            let nodes: Vec<_> = (0..count)
+                .map(|i| node(i, 41.31 + 0.38 * spot(i, 0.618), -87.29 + 0.38 * spot(i, 0.7548), 22.0))
+                .collect();
+            for radius in [10.0, 25.0] {
+                let (_, s, i) =
+                    coverage::network(&project(50.0, radius), &ds, &lib, &request(area, &[], &nodes), |_| {}).unwrap();
+                println!(
+                    "{count} nodes, {radius} km: {} ms, {} m cells, {:.0}%",
+                    s.compute_ms, i.resolution_m, s.covered_pct
+                );
+            }
         }
     }
 }

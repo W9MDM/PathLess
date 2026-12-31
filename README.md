@@ -142,8 +142,15 @@ default only sites in and around Indiana, which an admin page can change. See
   and the main path is then calculated from the clutter height, as that
   recommendation asks. Woodland along the path costs its depth times the ITU-R
   P.833-10 attenuation, but never more than going over the canopy. Buildings
-  between the two ends add nothing, so long paths across towns can read a few dB
-  too good.
+  between the two ends add nothing, so long paths across towns read too good.
+- Where measured tree and building heights are loaded they replace the typical
+  heights per land cover class, and buildings along the path cost diffraction
+  over their roofs, up to about 25 dB. The model name in the results then ends in
+  "with measured trees and buildings". On made-up scenes with 2 to 5 m antennas
+  this adds about 20 dB in a suburb. That is close to the ITU-R P.1411-12 median
+  at 0.5 km and still below it by 14 dB at 3 km. The method and its limits are
+  described in `crates/pathless-engine/src/surface.rs`. None of it has been
+  compared with field measurements.
 - PathLess 0.1.4 and earlier treated all land cover as solid ground at full
   height, which made low antennas look far worse than they are. Projects saved
   by those versions now use the new method and show less loss. Set
