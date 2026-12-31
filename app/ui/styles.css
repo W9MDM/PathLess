@@ -145,7 +145,7 @@ canvas.polar { width: 100%; aspect-ratio: 2 / 1; display: block; background: var
 #problems { padding: 10px 12px; border-bottom: 1px solid var(--line); border-left: 3px solid var(--bad); background: var(--bg3); max-height: 40%; overflow-y: auto; }
 #problems ul { margin: 6px 0; padding-left: 18px; }
 #problems li { overflow-wrap: anywhere; }
-.over { color: var(--bad); }
+.over, p.note.over { color: var(--bad); }
 #node-search { width: 100%; margin-bottom: 6px; }
 #node-list { max-height: 260px; overflow-y: auto; }
 #node-list h5 { margin: 8px 0 4px; font-size: 11.5px; color: var(--muted); }
@@ -153,6 +153,33 @@ canvas.polar { width: 100%; aspect-ratio: 2 / 1; display: block; background: var
 #node-list button.selected { border-color: var(--accent); }
 #node-list .sub { color: var(--muted); font-size: 11.5px; }
 .node-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.unverified { color: var(--warn); }
+.unverified, p.note.unverified { color: var(--warn); }
 ul.sources { margin: 4px 0 8px; padding-left: 18px; line-height: 1.45; overflow-wrap: anywhere; }
 ul.sources a { color: var(--accent2); }
+
+/* known mesh nodes */
+#node-layers {
+  position: absolute; top: 56px; right: 50px; width: 250px; max-height: calc(100% - 180px); overflow-y: auto;
+  background: rgba(15, 23, 34, .9); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px;
+}
+#node-layers summary { cursor: pointer; font-weight: 600; }
+#node-layers .chk { margin-top: 6px; }
+#node-layers .note { color: var(--muted); font-size: 12px; line-height: 1.4; margin: 4px 0; overflow-wrap: anywhere; }
+#node-layers .note:empty { display: none; }
+#node-layers .note.over { color: var(--bad); }
+.nl-count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nl-key { display: flex; gap: 6px; align-items: center; }
+.nl-age { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.node-popup .maplibregl-popup-content { background: var(--bg2); color: var(--text); border: 1px solid var(--line); padding: 12px; max-height: 340px; overflow-y: auto; }
+.node-popup .maplibregl-popup-close-button { color: var(--text); font-size: 16px; }
+.node-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip { border-top-color: var(--bg2); }
+.node-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip { border-bottom-color: var(--bg2); }
+.node-popup table.kv { margin: 6px 0 10px; }
+.node-popup table.kv td { overflow-wrap: anywhere; }
+.node-popup .node-name { display: block; padding-right: 16px; }
+.nl-list button { display: block; width: 100%; text-align: left; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; }
+.nl-list .sub { color: var(--muted); font-size: 11.5px; }
+.confirm-spot { border: 1px solid var(--warn); border-radius: 4px; padding: 8px; margin-bottom: 8px; }
+.confirm-spot p { margin: 0 0 6px; line-height: 1.4; }
+/* keep messages clear of the node panel, and let clicks through to the map */
+body.web #toasts { right: 312px; pointer-events: none; }

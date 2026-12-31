@@ -12,6 +12,8 @@ import {
   projectProblems, fixProblems, cleanProject, projectToText, projectFileName,
 } from './web.js';
 import { bandCatalog, searchNodes, presetsFor, sensitivityFor, safeSources, closestOmni } from './nodes.js';
+import { esc, fmt } from './html.js';
+import { NETWORKS, initNodeLayers, matchHardware } from './layers.js';
 
 // ---------------------------------------------------------------- state ----
 const AUTOSAVE_KEY = 'pathless.autosave';
@@ -67,8 +69,6 @@ function changed({ map = true, panel = false } = {}) {
 // --------------------------------------------------------------- helpers ---
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmt = (v, d = 1) => (v == null || Number.isNaN(v) ? '—' : Number(v).toFixed(d));
 const getPath = (o, path) => path.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
 function setPath(o, path, v) {
   const ks = path.split('.');
@@ -128,6 +128,13 @@ function allowPoint(ll) {
   if (!cfg || inRegion(ll.lng, ll.lat, cfg)) return true;
   toast(`That point is outside the area this site covers: ${regionText(cfg)}.`, 'error');
   return false;
+}
+
+function siteLimitReached() {
+  const max = webConfig()?.limits.maxSites;
+  if (max == null || state.project.sites.length < max) return false;
+  toast(`A project here can have up to ${max} sites.`, 'error');
+  return true;
 }
 
 function blockedByProblems() {
@@ -192,12 +199,7 @@ const mapView = new MapView($('#map'), {
   onMapClick: (ll) => {
     if (state.mode === 'addSite') {
       if (!allowPoint(ll)) return;
-      const { limits } = webConfig() || {};
-      if (limits?.maxSites != null && state.project.sites.length >= limits.maxSites) {
-        toast(`A project here can have up to ${limits.maxSites} sites.`, 'error');
-        setMode('none');
-        return;
-      }
+      if (siteLimitReached()) { setMode('none'); return; }
       const s = (webConfig() ? newWebSite : newSite)(ll.lat, ll.lng, state.project.sites.length);
       if (state.catalog.length) s.antennaId = state.catalog.find((a) => (webConfig() ? a.id === 'omni-900-2dbi' : a.category === 'Omni'))?.id || null;
       state.project.sites.push(s);
@@ -238,6 +240,7 @@ const mapView = new MapView($('#map'), {
     if (!allowPoint({ lat, lng: lon })) { renderMap(); return; }
     const s = site(id);
     s.lat = lat; s.lon = lon;
+    if (s.positionApproximate) s.positionApproximate = false;
     invalidateLinks(id);
     changed({ panel: state.tab === 'sites' });
     refreshGroundElevations();
@@ -495,6 +498,9 @@ function renderSitesPanel(panel) {
       <h3 style="margin-top:16px">Edit site</h3>
       <div class="card" id="site-form">
         ${row('Name', '<input type="text" data-bind="name">')}
+        ${s.positionApproximate ? `<div class="confirm-spot" id="confirm-spot">
+          <p><b class="unverified">This position is approximate.</b> Drag the site to the real spot on the map, or type the coordinates. Results are only as good as the position.</p>
+          <button id="spot-ok" class="small">The position is right</button></div>` : ''}
         ${row('Latitude', num('lat', '0.00001'), '°')}
         ${row('Longitude', num('lon', '0.00001'), '°')}
         ${row('Ground elevation', `<input type="text" disabled value="${s._groundM != null ? s._groundM.toFixed(1) : 'fetch data'}">`, 'm')}
@@ -526,6 +532,7 @@ function renderSitesPanel(panel) {
   if (!s) return;
   const form = $('#site-form', panel);
   if (webConfig()) renderNodeBox($('#node-box', form), s);
+  $('#spot-ok', form)?.addEventListener('click', () => { s.positionApproximate = false; changed({ panel: true }); });
   const at = { lat: s.lat, lon: s.lon };
   bind(form, s, (key) => {
     if (webConfig() && (key === 'lat' || key === 'lon')) {
@@ -536,6 +543,8 @@ function renderSitesPanel(panel) {
         return;
       }
       Object.assign(at, { lat: s.lat, lon: s.lon });
+      s.positionApproximate = false;
+      $('#confirm-spot', form)?.remove();
     }
     if (key === 'txPowerDbm') $('#tx-watts', panel).textContent = `${dbmToW(s.txPowerDbm).toPrecision(3)} W`;
     if (key === 'lat' || key === 'lon') refreshGroundElevations();
@@ -600,6 +609,37 @@ function renderNodeBox(box, s) {
     $('#node-search', box).addEventListener('input', (e) => { picker.query = e.target.value; renderNodeList(box, s); });
     renderNodeList(box, s);
   }
+}
+
+/** Turn a node from the map layers into a project site. */
+function addNodeAsSite(node) {
+  if (!allowPoint({ lat: node.lat, lng: node.lon }) || siteLimitReached()) return;
+  const cat = state.nodeCatalog;
+  const net = NETWORKS[node.network].label;
+  const s = newWebSite(node.lat, node.lon, state.project.sites.length);
+  s.name = node.name ?? (node.id || s.name);
+  s.positionApproximate = node.approximate;
+  s.antennaId = state.catalog.find((a) => a.category === 'Omni')?.id || null;
+  const presets = (cat?.presets || []).filter((p) => String(p.ecosystem).toLowerCase() === node.network);
+  const preset = presets.find((p) => p.id === state.lastPresetId) || presets.find((p) => p.defaultFreqMhz === defaultFrequency(webConfig())) || presets[0];
+  s.modemPresetId = preset?.id ?? null;
+  state.project.sites.push(s);
+  state.selectedSite = s.id;
+  switchTab('sites');
+
+  const assumed = [`Antenna height of ${s.antennaHeightM} m is assumed. Enter the real height.`];
+  if (preset) assumed.push(`The modem preset ${preset.name} is assumed for ${net}.`);
+  const matches = matchHardware(cat, node.hwModel);
+  if (matches.length === 1) {
+    pickNode(s, matches[0]);
+    assumed.push(`Matched to ${matches[0].name} from the reported model ${node.hwModel}. The values below are for stock hardware.`);
+  } else {
+    assumed.push(`${node.hwModel ? `The reported model ${node.hwModel} ${matches.length ? 'fits more than one catalog node' : 'is not in the catalog'}` : 'No hardware model was reported'}. TX power of ${s.txPowerDbm} dBm, RX sensitivity of ${s.rxSensitivityDbm} dBm and the antenna are assumed.`);
+  }
+  (state.nodeNotes[s.id] ??= []).unshift(...assumed.map((text) => ({ ok: false, text })));
+  changed({ panel: true });
+  refreshGroundElevations();
+  if (node.approximate) toast(`${s.name}: this position is approximate. Confirm the real spot before you rely on results.`, 'error');
 }
 
 function renderNodeList(box, s) {
@@ -1172,6 +1212,7 @@ function initChrome() {
 }
 
 async function initWeb(cfg) {
+  document.body.classList.add('web');
   state.project = loadAutosave() || newWebProject(cfg);
   state.antennaPreview.freq = defaultFrequency(cfg);
   const note = $('#web-note');
@@ -1202,6 +1243,9 @@ async function init() {
   renderMap();
   const pts = [...state.project.area, ...state.project.sites.map((s) => [s.lon, s.lat])];
   if (pts.length) mapView.fitTo(pts);
+  if (webConfig()) {
+    initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite });
+  }
 }
 
 init();

@@ -40,7 +40,7 @@ export function newWebProject(cfg) {
 }
 
 export function newWebSite(lat, lon, index) {
-  return { ...newSite(lat, lon, index), antennaHeightM: 10, txPowerDbm: 22, lineLossDb: 0, rxSensitivityDbm: -125, nodeId: null, modemPresetId: null };
+  return { ...newSite(lat, lon, index), antennaHeightM: 10, txPowerDbm: 22, lineLossDb: 0, rxSensitivityDbm: -125, nodeId: null, modemPresetId: null, positionApproximate: false };
 }
 
 export function newWebLink(a, b, index, cfg) {
@@ -163,6 +163,7 @@ export function cleanProject(raw, cfg) {
       antennaId: str(s.antennaId, null),
       nodeId: str(s.nodeId, null),
       modemPresetId: str(s.modemPresetId, null),
+      positionApproximate: bool(s.positionApproximate, false),
     });
   }
   const siteIds = new Set(sites.map((s) => s.id));

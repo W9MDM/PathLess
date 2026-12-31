@@ -130,6 +130,8 @@ export class MapView {
 
   _onClick(e) {
     if (e.originalEvent._handled) return;
+    // A click that draws or places something must not also open what is under it.
+    if (this.mode !== 'none') e.originalEvent._placing = true;
     if (this.mode === 'drawArea') {
       if (this.h.allowPoint?.(e.lngLat) === false) return;
       // Clicking near the first vertex closes the polygon.
