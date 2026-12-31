@@ -178,7 +178,10 @@ impl Search<'_> {
             d <= self.radius_m
                 && best >= self.min_level_dbm
                 && (d < 1.0
-                    || self.paths.evaluate(&tx, p, d, s).is_some_and(|(_, l)| l + rx_gain >= self.min_level_dbm))
+                    || self
+                        .paths
+                        .evaluate(&tx, p, d, self.min_level_dbm - rx_gain, s)
+                        .is_some_and(|(_, l)| l + rx_gain >= self.min_level_dbm))
         };
         let open = self.places.iter().filter(|(i, _)| !self.covered[*i as usize]);
         let cells = open.filter(|(_, p)| hears(*p, s)).map(|(i, _)| *i).collect();

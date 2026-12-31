@@ -20,6 +20,7 @@ use crate::planner::TargetNode;
 use crate::project::{CoverageOutput, CoverageSettings, LegendEntry, Project, Site};
 use crate::propagation::{choose_method, elevation_angle_deg, Method, PathModel};
 use crate::render;
+use crate::surface::{self, Obstacle};
 
 /// Upper bound on grid cells; finer requests are coarsened with a warning.
 const MAX_CELLS: usize = 4_000_000;
@@ -89,9 +90,10 @@ pub(crate) struct Scratch {
     terrain: Vec<f64>,
     clutter: Vec<f64>,
     classes: Vec<u8>,
+    obstacles: Vec<Obstacle>,
     heights: Vec<f64>,
     distances: Vec<f64>,
-    woodland: clutter::WoodlandScratch,
+    profile: clutter::ProfileScratch,
 }
 
 /// One transmitting station with everything that is the same for every cell.
@@ -106,6 +108,13 @@ pub(crate) struct Transmitter {
     azimuth_deg: f64,
     downtilt_deg: f64,
     pub model: PathModel,
+}
+
+impl Transmitter {
+    /// More than an isotropic antenna `d` metres away can receive without clutter.
+    fn best_dbm(&self, d: f64) -> f64 {
+        self.power_dbm + self.pattern.gain_dbi - self.model.fspl_db(d) + BELOW_FREE_SPACE_DB
+    }
 }
 
 /// What every path in one run has in common.
@@ -143,8 +152,9 @@ impl<'a> Paths<'a> {
     }
 
     /// Path loss to `p`, `d` metres away, and the level an isotropic antenna
-    /// would receive there.
-    pub fn evaluate(&self, tx: &Transmitter, p: LatLon, d: f64, s: &mut Scratch) -> Option<(f64, f64)> {
+    /// would receive there. Stops early with `None` once the level cannot
+    /// exceed `beat_dbm`.
+    pub fn evaluate(&self, tx: &Transmitter, p: LatLon, d: f64, beat_dbm: f64, s: &mut Scratch) -> Option<(f64, f64)> {
         let (project, ds) = (self.project, self.ds);
         let cov = &project.coverage;
         let n = ((d / ds.resolution.approx_pixel_m()).ceil() as usize + 1).clamp(2, MAX_PROFILE_POINTS);
@@ -156,11 +166,26 @@ impl<'a> Paths<'a> {
         clutter_along(project, ds, tx.at, p, n, step, &mut s.classes, &mut s.clutter);
         let rx_amsl = s.terrain[n - 1] + cov.rx_height_m;
         let path_loss = if self.itu_clutter {
+            surface::along(project, ds, tx.at, p, n, &s.classes, &mut s.obstacles);
             let h = (tx.height_m, cov.rx_height_m);
-            let c =
-                clutter::itu_clutter_loss(&project.env, &tx.model, &s.terrain, &s.classes, step, h, &mut s.woodland);
+            let give_up_db = tx.best_dbm(d) - beat_dbm;
+            let c = clutter::itu_clutter_loss(
+                &project.env,
+                &tx.model,
+                &s.terrain,
+                &s.classes,
+                &s.obstacles,
+                step,
+                h,
+                give_up_db,
+                &mut s.profile,
+            );
+            let clutter_db = c.end_a_db + c.end_b_db + c.woodland_db + c.building_db;
+            if clutter_db >= give_up_db {
+                return None;
+            }
             let raised = tx.model.with_heights(c.height_a_m, c.height_b_m);
-            raised.loss(&s.terrain, &[], step, tx.amsl_m, rx_amsl)?.total_db + c.end_a_db + c.end_b_db + c.woodland_db
+            raised.loss(&s.terrain, &[], step, tx.amsl_m, rx_amsl)?.total_db + clutter_db
         } else {
             s.heights.clear();
             s.heights.extend(s.terrain.iter().zip(&s.clutter).map(|(t, c)| t + c));
@@ -178,6 +203,26 @@ impl<'a> Paths<'a> {
         let g_tx = tx.pattern.gain_toward(tx.azimuth_deg, tx.downtilt_deg, az, el, InterpolationMethod::Weighted);
         Some((path_loss, tx.power_dbm + g_tx - path_loss))
     }
+}
+
+/// The model's name and a warning about gaps, from the share of the map's cells
+/// that have measured heights.
+fn describe_model(paths: &Paths, region: &BBox, width: usize, height: usize) -> (String, Option<String>) {
+    let label = paths.method.label();
+    let Some(s) = surface::wanted(paths.project, paths.ds).filter(|_| paths.itu_clutter) else {
+        return (label.into(), None);
+    };
+    let (dlat, dlon) = (region.height_deg() / height as f64, region.width_deg() / width as f64);
+    let measured = |y: usize, x: usize| {
+        let p = LatLon::new(region.max_lat - (y as f64 + 0.5) * dlat, region.min_lon + (x as f64 + 0.5) * dlon);
+        s.height_m.sample_nearest(p).is_some_and(f32::is_finite)
+    };
+    let count: usize = (0..height).into_par_iter().map(|y| (0..width).filter(|&x| measured(y, x)).count()).sum();
+    if count == 0 {
+        return (label.into(), None);
+    }
+    let share = count as f64 / (width * height) as f64;
+    (format!("{label}{}", surface::MEASURED), surface::gap_note(share, "area"))
 }
 
 fn check_frequency(cov: &CoverageSettings) -> anyhow::Result<f64> {
@@ -283,7 +328,7 @@ pub fn run(
             if d > radius_m || d < 1.0 {
                 continue;
             }
-            let Some((path_loss, iso_rx)) = paths.evaluate(&from, p, d, s) else {
+            let Some((path_loss, iso_rx)) = paths.evaluate(&from, p, d, f64::NEG_INFINITY, s) else {
                 continue;
             };
             *out = match cov.output {
@@ -297,6 +342,8 @@ pub fn run(
 
     let higher_is_better = cov.output != CoverageOutput::PathLossDb;
     let (image_data_url, covered) = render::coverage_png(&values, width, height, &cov.legend, higher_is_better)?;
+    let (model, gaps) = describe_model(&paths, &region, width, height);
+    warnings.extend(gaps);
     let grid = CoverageGrid { values, width, height, west: region.min_lon, north: region.max_lat, dlon, dlat };
     let summary = CoverageSummary {
         image_data_url,
@@ -305,7 +352,7 @@ pub fn run(
         height,
         compute_ms: started.elapsed().as_millis(),
         covered_pct: covered * 100.0,
-        model: paths.method.label().to_string(),
+        model,
         output: cov.output,
         unit: cov.output.unit(),
         legend: cov.legend.clone(),
@@ -415,7 +462,7 @@ pub fn network(
                         return None;
                     }
                     let d = geodesy::haversine_m(t.at, p);
-                    let best = t.power_dbm + t.pattern.gain_dbi - t.model.fspl_db(d) + BELOW_FREE_SPACE_DB;
+                    let best = t.best_dbm(d);
                     (d <= radius_m && d >= 1.0).then_some((best, d, t))
                 }));
                 near.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
@@ -425,7 +472,7 @@ pub fn network(
                     if *best <= strongest {
                         break;
                     }
-                    if let Some((_, level)) = paths.evaluate(t, p, *d, s) {
+                    if let Some((_, level)) = paths.evaluate(t, p, *d, strongest, s) {
                         strongest = strongest.max(level);
                     }
                 }
@@ -439,6 +486,8 @@ pub fn network(
 
     let reached = values.iter().filter(|v| v.is_finite()).count() as f64 / values.len() as f64;
     let (image_data_url, covered) = render::coverage_png(&values, width, height, &cov.legend, true)?;
+    let (model, gaps) = describe_model(&paths, &region, width, height);
+    warnings.extend(gaps);
     let grid = CoverageGrid { values, width, height, west: region.min_lon, north: region.max_lat, dlon, dlat };
     let summary = CoverageSummary {
         image_data_url,
@@ -448,7 +497,7 @@ pub fn network(
         compute_ms: started.elapsed().as_millis(),
         // Of the whole area, so places out of range of every node count as gaps.
         covered_pct: covered * reached * 100.0,
-        model: paths.method.label().to_string(),
+        model,
         output: CoverageOutput::RxDbm,
         unit: CoverageOutput::RxDbm.unit(),
         legend: cov.legend.clone(),

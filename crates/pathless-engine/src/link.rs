@@ -16,6 +16,7 @@ use crate::clutter;
 use crate::dataset::Dataset;
 use crate::project::{Link, Pol, Project, Site};
 use crate::propagation::{choose_method, elevation_angle_deg, Method, PathModel};
+use crate::surface;
 
 /// Clutter within this distance of a terminal is left out of the solid profile;
 /// the terminal's own surroundings are handled by the P.2108 terminal loss.
@@ -51,10 +52,12 @@ pub struct LossReport {
     pub itm_mode: Option<String>,
     pub diffraction_db: Option<f64>,
     pub gas_db: f64,
-    /// Losses at both ends plus `woodland_db`.
+    /// Losses at both ends plus `woodland_db` and `building_db`.
     pub clutter_db: f64,
     /// Woodland along the path (P.833), dB.
     pub woodland_db: f64,
+    /// Measured buildings along the path, dB.
+    pub building_db: f64,
     pub total_db: f64,
 }
 
@@ -234,6 +237,13 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
     let mut classes = Vec::with_capacity(n);
     let mut clutter_h = Vec::with_capacity(n);
     clutter_along(project, ds, pa, pb, n, step, &mut classes, &mut clutter_h);
+    let method = choose_method(project.env.model, f, true);
+    let uses_itu = clutter::uses_itu(&project.env, method, f);
+    let mut obstacles = Vec::new();
+    if uses_itu {
+        surface::along(project, ds, pa, pb, n, &classes, &mut obstacles);
+        surface::replace_heights(&obstacles, step, &mut clutter_h);
+    }
     let heights: Vec<f64> = terrain.iter().zip(&clutter_h).map(|(t, c)| t + c).collect();
     let distances: Vec<f64> = (0..n).map(|i| i as f64 * step).collect();
 
@@ -248,20 +258,30 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
     let fresnel: Vec<f64> = clr.points.iter().map(|p| p.fresnel_radius_m).collect();
 
     // Path loss: compute every applicable model, then pick one for the budget.
-    let method = choose_method(project.env.model, f, true);
     let model = PathModel::new(&project.env, method, f, link.polarization, sa.antenna_height_m, sb.antenna_height_m);
     let fspl = model.fspl_db(d_m);
     let gas = model.gas_db_per_km * d_m / 1000.0;
     let diffraction = model.diffraction_db(&distances, &heights, amsl_a, amsl_b);
     let class_a = ds.landcover_at(pa);
     let class_b = ds.landcover_at(pb);
-    let (itm_heights, itm_model, tc_a, tc_b, woodland) = if clutter::uses_itu(&project.env, method, f) {
+    let (itm_heights, itm_model, tc_a, tc_b, woodland, buildings) = if uses_itu {
         let h = (sa.antenna_height_m, sb.antenna_height_m);
-        let c = clutter::itu_clutter_loss(&project.env, &model, &terrain, &classes, step, h, &mut Default::default());
-        (&terrain, model.with_heights(c.height_a_m, c.height_b_m), c.end_a_db, c.end_b_db, c.woodland_db)
+        let c = clutter::itu_clutter_loss(
+            &project.env,
+            &model,
+            &terrain,
+            &classes,
+            &obstacles,
+            step,
+            h,
+            f64::INFINITY,
+            &mut Default::default(),
+        );
+        let raised = model.with_heights(c.height_a_m, c.height_b_m);
+        (&terrain, raised, c.end_a_db, c.end_b_db, c.woodland_db, c.building_db)
     } else {
         let end = |class, s: &Site| terminal_loss(project, class, s.antenna_height_m, f);
-        (&heights, model.clone(), end(class_a, sa), end(class_b, sb), 0.0)
+        (&heights, model.clone(), end(class_a, sa), end(class_b, sb), 0.0, 0.0)
     };
     let itm = if (crate::propagation::ITM_MIN_MHZ..=crate::propagation::ITM_MAX_MHZ).contains(&f) {
         match itm_model.itm_loss(itm_heights, step) {
@@ -286,7 +306,7 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
         _ => (Method::Microwave.label(), fspl + diffraction.unwrap_or(0.0) + gas),
     };
 
-    let total = base_loss + tc_a + tc_b + woodland;
+    let total = base_loss + tc_a + tc_b + woodland + buildings;
 
     // Antenna gains along the path.
     let az_ab = geo.azimuth1_deg;
@@ -377,6 +397,9 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
     if d_m < 1000.0 && method == Method::Itm {
         warnings.push("ITM is intended for paths of 1 km or more".into());
     }
+    if !obstacles.is_empty() {
+        warnings.extend(surface::gap_note(surface::measured_share(&obstacles), "path"));
+    }
     if project.data.use_clutter && ds.landcover.is_none() {
         warnings.push("Land cover was not loaded; clutter ignored".into());
     }
@@ -398,15 +421,16 @@ pub fn analyze(project: &Project, link_id: &str, ds: &Dataset, lib: &AntennaLibr
         site_b: end(sb, gb, amsl_b, az_ba, el_ba, gain_b, class_b, tc_b),
         distance_km: d_m / 1000.0,
         frequency_mhz: f,
-        model: model_label.to_string(),
+        model: if obstacles.is_empty() { model_label.into() } else { format!("{model_label}{}", surface::MEASURED) },
         loss: LossReport {
             fspl_db: fspl,
             itm_db: itm.as_ref().map(|o| o.loss_db),
             itm_mode: itm.as_ref().map(|o| format!("{:?}", o.intermediate.mode)),
             diffraction_db: diffraction,
             gas_db: gas,
-            clutter_db: tc_a + tc_b + woodland,
+            clutter_db: tc_a + tc_b + woodland + buildings,
             woodland_db: woodland,
+            building_db: buildings,
             total_db: total,
         },
         budget_ab,
