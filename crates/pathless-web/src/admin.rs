@@ -205,6 +205,7 @@ pub async fn overview(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         "towers": towers::admin_view(&state).map_err(internal)?,
         "audit": state.store.recent_audit(50).map_err(internal)?,
         "savedPlans": state.store.plan_totals().map_err(internal)?,
+        "visitors": state.store.visit_days(14).map_err(internal)?,
         "sessions": state.sessions.len(),
         "memoryBytes": state.memory.used(),
         "version": env!("CARGO_PKG_VERSION"),

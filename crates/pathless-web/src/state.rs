@@ -13,9 +13,11 @@ use crate::discord::{Discord, Endpoints};
 use crate::jobs::Queue;
 use crate::nodes::Nodes;
 use crate::saved;
-use crate::session::{MemoryBudget, Sessions};
+use crate::session::{MemoryBudget, Session, Sessions};
 use crate::settings::Store;
 use crate::towers::Towers;
+
+const HOUSEKEEPING: Duration = Duration::from_secs(60);
 
 pub struct AppState {
     pub store: Store,
@@ -74,6 +76,28 @@ impl AppState {
         }))
     }
 
+    /// The session of a cookie value. A login from before a restart comes back.
+    pub fn session(&self, token: &str) -> Option<Arc<Session>> {
+        if let Some(s) = self.sessions.get(token) {
+            return Some(s);
+        }
+        if token.len() != 64 {
+            return None;
+        }
+        let kept = || {
+            self.store.kept_login(token).unwrap_or_else(|e| {
+                tracing::error!("kept logins: {e}");
+                None
+            })
+        };
+        let s = self.sessions.restore(token, kept()?, self.store.get().max_sessions)?;
+        // It may have been ended between reading it and restoring it.
+        if kept().is_none() {
+            s.data().login = None;
+        }
+        Some(s)
+    }
+
     /// The data manager with the current mosaic limit; clones share the
     /// upstream connection limit.
     pub fn data(&self) -> DataManager {
@@ -98,10 +122,14 @@ impl AppState {
     }
 
     pub async fn housekeeping(self: Arc<Self>) {
-        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut tick = tokio::time::interval(HOUSEKEEPING);
         loop {
             tick.tick().await;
             self.sessions.expire(Duration::from_secs(self.store.get().session_idle_minutes * 60));
+            let used = self.sessions.logins_used(HOUSEKEEPING * 2);
+            if let Err(e) = self.store.refresh_logins(&used).and_then(|()| self.store.close_visit_days()) {
+                tracing::error!("housekeeping: {e}");
+            }
         }
     }
 }

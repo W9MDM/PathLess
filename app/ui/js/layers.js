@@ -170,8 +170,9 @@ function loadPrefs() {
 /**
  * Set up the node layers. `idle()` says whether a map click may open a popup,
  * `addAsSite(node)` turns a node into a project site and `cover(node)` also runs its coverage.
+ * `report(node)`, when given, starts a signal report about it.
  */
-export async function initNodeLayers({ mapView, box, call, idle, addAsSite, cover }) {
+export async function initNodeLayers({ mapView, box, call, idle, addAsSite, cover, report }) {
   const prefs = loadPrefs();
   let nodes = [];
   let networks = [];
@@ -198,9 +199,10 @@ export async function initNodeLayers({ mapView, box, call, idle, addAsSite, cove
     const el = document.createElement('div');
     popup = new maplibregl.Popup({ maxWidth: '320px', className: 'node-popup' }).setLngLat([picked[0].lon, picked[0].lat]).setDOMContent(el).addTo(mapView.map);
     const one = (n) => {
-      el.innerHTML = nodeCard(n, Date.now()) + (picked.length > 1 ? '<button class="small" data-back>Back to list</button>' : '');
+      el.innerHTML = nodeCard(n, Date.now(), !!report) + (picked.length > 1 ? '<button class="small" data-back>Back to list</button>' : '');
       el.querySelector('[data-add]').addEventListener('click', () => { popup.remove(); addAsSite(n); });
       el.querySelector('[data-cover]').addEventListener('click', () => { popup.remove(); cover(n); });
+      el.querySelector('[data-report-node]')?.addEventListener('click', () => { popup.remove(); report(n); });
       el.querySelector('[data-back]')?.addEventListener('click', many);
     };
     const many = () => {
@@ -265,7 +267,7 @@ export async function initNodeLayers({ mapView, box, call, idle, addAsSite, cove
   loadIfOld();
 }
 
-function nodeCard(n, now) {
+function nodeCard(n, now, canReport) {
   const line = (k, v) => `<tr><td>${k}</td><td>${v}</td></tr>`;
   const unknown = 'not reported';
   return `<b class="node-name">${esc(n.name ?? 'Unnamed node')}</b>
@@ -280,5 +282,5 @@ function nodeCard(n, now) {
       ${n.altitudeM == null ? '' : line('Reported altitude', `${fmt(n.altitudeM, 0)} m`)}
       ${line('Source', esc(n.sources.join(', ')) || unknown)}
     </table>
-    <div class="btnrow"><button class="primary" data-cover>Coverage from here</button><button data-add>Add as site</button></div>`;
+    <div class="btnrow"><button class="primary" data-cover>Coverage from here</button><button data-add>Add as site</button>${canReport && n.id ? '<button data-report-node title="Say whether you and this node heard each other">Report</button>' : ''}</div>`;
 }

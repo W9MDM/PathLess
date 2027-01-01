@@ -92,8 +92,46 @@ async function loadUsers() {
   }));
 }
 
+const SAID = { direct: 'Heard directly', maybe: 'Got through, perhaps by other nodes', none: 'Nothing' };
+const db = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
+
+async function loadReports() {
+  const { reports, total, counted, scores } = await call('admin/reports');
+  $('report-count').textContent = !total ? 'No reports yet.'
+    : `${total} reports. ${counted} of them test the prediction: outside, not by way of other nodes, and about a node with `
+      + `an exact position that was heard in the 24 hours before.${total > reports.length ? ` The newest ${reports.length} are listed.` : ''}`;
+  const score = (name, s) => cells(name, String(s.right), String(s.tooLow), String(s.tooHigh),
+    s.snrErrorDb == null ? 'no readings' : `${db(s.snrErrorDb)} on average, ${s.snrReports} readings`);
+  $('scores').hidden = !counted;
+  $('scores').tBodies[0].replaceChildren(score('With measured heights', scores.measured), score('Typical heights', scores.typical));
+  $('reports').hidden = !total;
+  const expected = (p) => (!p ? '' : p.failed ? `no result (${p.failed})` : db(p.marginDb));
+  $('reports').tBodies[0].replaceChildren(...reports.map((r) => {
+    const s = r.report, p = r.prediction;
+    const button = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Delete' });
+    button.addEventListener('click', async () => {
+      if (!confirm(`Delete the report of ${r.user} about ${s.node.name ?? s.nodeId}? This cannot be undone.`)) return;
+      try {
+        await call('admin/delete_report', { id: r.id });
+        await loadReports();
+        say('Report deleted.');
+      } catch (err) {
+        say(err.message);
+      }
+    });
+    return cells(
+      `${r.at} ${r.user}`,
+      `${s.node.name ?? s.nodeId} (${s.network}), ${s.distanceKm.toFixed(2)} km. From ${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}`,
+      `${SAID[s.outcome] ?? s.outcome}${s.snrDb == null ? '' : `, SNR ${s.snrDb} dB`}. ${s.place}, ${s.antennaHeightM} m, ${s.txPowerDbm} dBm, ${s.antennaGainDbi} dBi.${s.note ? ` "${s.note}"` : ''}`,
+      `Margin ${[p.measured && `${expected(p.measured)} measured`, `${expected(p.typical)} typical`].filter(Boolean).join(', ')}. Version ${p.version}`,
+      button,
+    );
+  }));
+}
+
 async function load() {
-  const [o, cache] = await Promise.all([call('admin/overview'), call('cache_info'), loadUsers()]);
+  const [o, cache] = await Promise.all([call('admin/overview'), call('cache_info'), loadUsers(), loadReports()]);
+  $('visitors').textContent = `Visitors per day, by address: ${o.visitors.map((v) => `${v.day}: ${v.visitors}`).join(', ') || 'none yet'}.`;
   showDiscord(o.discord);
   showFeeds(o.nodeFeeds);
   $('tower-settings').querySelector('[name=towersEnabled]').checked = o.settings.towersEnabled;

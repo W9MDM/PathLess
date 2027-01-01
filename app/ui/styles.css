@@ -27,8 +27,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand { height: 26px; display: block; }
 .toolbar { display: flex; gap: 6px; align-items: center; }
 .toolbar .sep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
-.project-name { flex: 1; display: flex; justify-content: center; }
-.project-name input { background: transparent; border: 1px solid transparent; text-align: center; width: 320px; padding: 4px 8px; border-radius: var(--radius); font-weight: 600; }
+.project-name { flex: 1; min-width: 0; display: flex; justify-content: center; }
+.project-name input { background: transparent; border: 1px solid transparent; text-align: center; width: 320px; min-width: 60px; padding: 4px 8px; border-radius: var(--radius); font-weight: 600; }
 .project-name input:hover, .project-name input:focus { border-color: var(--line); outline: none; background: var(--bg); }
 
 button {
@@ -229,6 +229,21 @@ ul.saved-list .sub { color: var(--muted); font-size: 11.5px; }
 .plan-device .node-search { margin-top: 6px; }
 table.plan .sub { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
 
+/* signal reports */
+.report-marker { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #111; box-shadow: 0 0 0 2px #fff; background: #ffd166; color: #111; font-weight: 700; display: flex; align-items: center; justify-content: center; cursor: grab; }
+.report-choice { align-items: flex-start; margin-bottom: 8px; }
+.report-choice .sub { display: block; color: var(--muted); font-size: 11.5px; }
+.report-result { border-color: var(--accent); }
+textarea { width: 100%; resize: vertical; }
+
+@media (max-width: 1240px) { #toolbar .wide { display: none; } }
+@media (min-width: 761px) and (max-width: 1140px) {
+  #topbar { gap: 6px; padding: 0 8px; }
+  #topbar .toolbar { gap: 4px; }
+  #topbar button { padding: 5px 6px; font-size: 12.5px; }
+  #topbar .sep, #account .who { display: none; }
+}
+
 /* touch screens of any size have no keyboard or double-click to finish drawing */
 @media (max-width: 760px), (pointer: coarse) {
   #mode-hint { z-index: 6; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; justify-content: center; border-radius: 12px; }
@@ -251,7 +266,7 @@ table.plan .sub { color: var(--muted); font-size: 11.5px; overflow-wrap: anywher
   .project-name input { width: 100%; min-width: 0; padding: 4px; }
   #account .who { max-width: 90px; }
   #toolbar, #file-buttons { order: 5; flex: 1 0 100%; gap: 4px; }
-  #toolbar .sep { display: none; }
+  #toolbar .sep, #toolbar .wide, #toolbar .icon { display: none; }
   #toolbar button, #file-buttons button { flex: 1 1 auto; padding: 5px 4px; font-size: 12.5px; }
   body:not(.view-menu) #file-buttons, body.view-menu #toolbar { display: none; }
 

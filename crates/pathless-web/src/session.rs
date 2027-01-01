@@ -115,6 +115,24 @@ impl Session {
     }
 }
 
+fn make_room(map: &mut HashMap<String, Arc<Session>>, max: usize) -> Option<()> {
+    while map.len() >= max.max(1) {
+        let victim = map
+            .iter()
+            .filter_map(|(token, s)| {
+                let d = s.data();
+                let idle = d.last_active.elapsed();
+                let unused = d.empty() && d.login.is_none();
+                (unused || (!d.busy() && idle >= RECLAIM_AFTER))
+                    .then(|| ((d.login.is_some(), !unused, std::cmp::Reverse(idle)), token.clone()))
+            })
+            .min()?
+            .1;
+        map.remove(&victim);
+    }
+    Some(())
+}
+
 #[derive(Default)]
 pub struct Sessions(Mutex<HashMap<String, Arc<Session>>>);
 
@@ -161,24 +179,36 @@ impl Sessions {
     /// session is in use.
     pub fn create(&self, max: usize) -> Option<(String, Arc<Session>)> {
         let mut map = lock(&self.0);
-        while map.len() >= max.max(1) {
-            let victim = map
-                .iter()
-                .filter_map(|(token, s)| {
-                    let d = s.data();
-                    let idle = d.last_active.elapsed();
-                    let unused = d.empty() && d.login.is_none();
-                    (unused || (!d.busy() && idle >= RECLAIM_AFTER))
-                        .then(|| ((d.login.is_some(), !unused, std::cmp::Reverse(idle)), token.clone()))
-                })
-                .min()?
-                .1;
-            map.remove(&victim);
-        }
+        make_room(&mut map, max)?;
         let token = random_token();
         let s = Arc::new(Session::new());
         map.insert(token.clone(), s.clone());
         Some((token, s))
+    }
+
+    /// Bring back a session from before a restart, under the same cookie value.
+    /// A page sends several calls at once, so another one may have done it.
+    pub fn restore(&self, token: &str, login: Login, max: usize) -> Option<Arc<Session>> {
+        let mut map = lock(&self.0);
+        if let Some(s) = map.get(token) {
+            return Some(s.clone());
+        }
+        make_room(&mut map, max)?;
+        let s = Arc::new(Session::new());
+        s.data().login = Some(login);
+        map.insert(token.to_string(), s.clone());
+        Some(s)
+    }
+
+    /// Cookie values of logged-in sessions used within `recent`, and how long ago.
+    pub fn logins_used(&self, recent: Duration) -> Vec<(String, Duration)> {
+        let map = lock(&self.0);
+        let used = map.iter().filter_map(|(token, s)| {
+            let d = s.data();
+            let idle = d.last_active.elapsed();
+            (d.login.is_some() && idle < recent).then(|| (token.clone(), idle))
+        });
+        used.collect()
     }
 
     /// Forget idle sessions. A logged-in one only loses its data, so coming

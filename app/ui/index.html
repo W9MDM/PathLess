@@ -14,11 +14,12 @@
   <header id="topbar">
     <img class="brand" src="img/wordmark.svg" alt="PathLess">
     <div class="toolbar" id="toolbar">
-      <button data-mode="drawArea" title="Draw the study area polygon (click to add points, double-click or Enter to finish, Esc to cancel)">▱ Draw area</button>
-      <button data-mode="addSite" title="Click the map to place a site">⊕ Add site</button>
-      <button data-mode="addLink" title="Click two sites to create a link">⟷ Add link</button>
+      <button data-mode="drawArea" title="Draw the study area polygon (click to add points, double-click or Enter to finish, Esc to cancel)"><span class="icon">▱ </span>Draw area</button>
+      <button data-mode="addSite" title="Click the map to place a site"><span class="icon">⊕ </span>Add site</button>
+      <button data-mode="addLink" title="Click two sites to create a link"><span class="icon">⟷ </span>Add link</button>
+      <button id="btn-report" class="hidden" title="Say whether your node got through somewhere, and compare it with the prediction"><span class="icon">◎ </span>Report<span class="wide"> a spot</span></button>
       <span class="sep"></span>
-      <button id="btn-fetch" class="primary" title="Download terrain and clutter for the study area">⇩ Fetch data</button>
+      <button id="btn-fetch" class="primary" title="Download terrain and clutter for the study area"><span class="icon">⇩ </span>Fetch data</button>
     </div>
     <div class="project-name"><input id="project-name" value="Untitled project" spellcheck="false"></div>
     <div class="toolbar" id="file-buttons">
@@ -41,6 +42,7 @@
         <button data-tab="planner" class="hidden">Planner</button>
         <button data-tab="antennas">Antennas</button>
         <button data-tab="environment">Environment</button>
+        <button data-tab="report" class="hidden">Report</button>
       </nav>
       <div id="problems" class="hidden"></div>
       <div id="panel"></div>

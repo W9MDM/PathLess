@@ -13,8 +13,8 @@ pathless-web serve --data-dir /var/lib/pathless --ui-dir /opt/pathless/ui --list
 
 `--ui-dir` is a copy of `app/ui`. The data folder holds:
 
-- `pathless.db`: settings, admin password hash, Discord users and their saved plans,
-  known nodes, audit log
+- `pathless.db`: settings, admin password hash, Discord users with their logins, saved
+  plans and signal reports, visitor counts, known nodes, audit log
 - `pathless.key`: encrypts the stored Discord secret; back it up apart from the database
 - `cache/`: terrain tiles
 
@@ -50,11 +50,12 @@ cookie there.
 
 The server keeps each visitor's Discord ID, display name, first and last login and
 whether they are blocked. It asks for no email and keeps no Discord tokens. Logins
-end after a set idle time or age, on logout, when the user is blocked, and when the
-server restarts.
+end after a set idle time or age, on logout and when the user is blocked. They survive
+a server restart: the database holds a hash of each login's cookie, never the cookie.
+Loaded terrain, coverage and imported antennas do not survive one.
 
-It also keeps the plans a visitor chooses to save (see below), and nothing else about
-their projects. Autosaved work and share links are never sent to the server to be kept.
+It also keeps the plans a visitor chooses to save and the signal reports they send (see
+below), and nothing else about their projects. Autosaved work and share links are never sent to the server to be kept.
 
 `GET /auth/discord/login?return=<path>` starts a login and `POST /api/logout` ends
 one. A failed login returns with `?login=failed` or `?login=blocked`. A refused call
@@ -87,6 +88,35 @@ nothing: plans already there can still be opened and deleted.
 `revision` to replace a plan; without them it adds one. Saving, renaming or deleting with
 a revision that is no longer the latest changes nothing and is a 409 whose `conflict`
 describes the plan as it is now.
+
+## Signal reports
+
+On the Report tab, a visitor who is logged in with Discord says where they were, which
+known node they tried, whether they heard each other and with what radio. The server
+works out the prediction for that path at once, with the same settings for everyone, and
+stores both. This needs Discord login and the node layers. "Signal reports per Discord user"
+in `/admin` limits them, and 0 switches them off; reports already there stay.
+
+- A report shows where someone was, so only its author and the admin can see it. It
+  holds the exact place, the radio and antenna, an optional SNR and note, the node as it
+  was known then, the prediction and the author's Discord ID. Reports are not encrypted,
+  so whoever can read `pathless.db` or a backup of it can read them.
+- Authors can delete one or all of their reports, and the admin any. Blocking a user
+  keeps theirs.
+- `/admin` counts how often each prediction was right. Only reports that test it count:
+  outside, not perhaps relayed, and about a node with an exact position that was heard
+  within 24 hours. "No" can still mean that the node was off.
+- The height of a node's antenna is assumed to be 5 m unless the report gives it.
+
+`submit_report` takes `report` and answers 202 with a job. `list_reports`,
+`delete_report` and `delete_all_reports` are the other commands.
+
+## Visitor counts
+
+`/admin` shows how many different addresses opened the site on each of the last 14 days
+(UTC). Addresses are kept only as hashes with a random salt, and both are deleted when
+the day ends, which leaves the number. An IPv6 /64 counts as one address, and so do
+people who share one.
 
 ## Known mesh nodes
 
@@ -179,7 +209,7 @@ holds real positions, so keep it out of the repository.
 
 Each desktop command is `POST /api/<command>` with the same JSON arguments and
 result; failures are `{"error": "..."}`. `fetch_data`, `run_coverage`, `plan_reach`,
-`plan_mesh`, `network_coverage` and `find_spots` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
+`plan_mesh`, `network_coverage`, `find_spots` and `submit_report` answer 202 with `{"jobId"}`; poll `GET /api/jobs/<id>`. `cache_info` and `clear_cache` need an
 admin login. Visitors are told apart by a cookie, and their terrain, coverage and
 imported antennas live in memory until they go idle or the server restarts.
 

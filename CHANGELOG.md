@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.16
+
+For the web version. The desktop app is unchanged.
+
+- Report a spot: people who are logged in with Discord can say where they were,
+  which known node they tried and whether they heard each other. PathLess shows
+  what it expected there, with and without measured heights, and saves both.
+  Only the author and the site's admin can see a report.
+- The admin page lists the reports and how often the predictions were right, and
+  shows visitors per day.
+- Logins now survive a server restart. Updating to this version still ends the
+  logins made before it.
+
 ## 0.1.15
 
 For the web version, except the link report.

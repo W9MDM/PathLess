@@ -13,7 +13,7 @@ const CLASSES = {
   marginal: { label: 'Marginal', mark: '~', color: '#e08a00', width: 3.5, dash: [2.5, 1.5] },
   noLink: { label: 'No link', mark: '✕', color: '#c62f2f', width: 2, dash: [0.6, 2.6] },
 };
-const SKIP_REASONS = {
+export const SKIP_REASONS = {
   tooFar: 'farther than the range',
   tooClose: 'at the same spot',
   outsideTerrain: 'outside the loaded terrain',

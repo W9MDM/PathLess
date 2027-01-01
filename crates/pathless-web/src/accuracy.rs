@@ -229,13 +229,13 @@ fn place(e: &End, k: usize, bases: [usize; 2]) -> LatLon {
     LatLon::new(e.at.lat + spread_out(k, bases[0]) * e.blur_deg, e.at.lon + spread_out(k, bases[1]) * e.blur_deg)
 }
 
-fn project(o: &Options) -> anyhow::Result<Project> {
-    // The defaults of the web app (app/ui/js/model.js).
+/// A project with the defaults of the web app (app/ui/js/model.js) and no sites.
+pub(crate) fn standard_project(resolution: DemChoice, situation_pct: f64) -> anyhow::Result<Project> {
     Ok(serde_json::from_value(json!({
-        "name": "accuracy", "area": [], "sites": [], "links": [],
-        "data": {"demResolution": o.resolution, "useClutter": true},
+        "name": "standard", "area": [], "sites": [], "links": [],
+        "data": {"demResolution": resolution, "useClutter": true},
         "env": {"climate": "continentalTemperate", "n0": 301, "ground": "average", "epsilon": 15, "sigma": 0.005,
-                "kFactor": 4.0 / 3.0, "timePct": 50, "locationPct": 50, "situationPct": o.situation_pct,
+                "kFactor": 4.0 / 3.0, "timePct": 50, "locationPct": 50, "situationPct": situation_pct,
                 "variability": "accidental", "model": "auto", "terminalClutterLoss": true,
                 "clutterHeights": {"21": 2, "22": 6, "23": 10, "24": 18, "41": 15, "42": 18, "43": 15, "51": 1, "52": 2,
                                    "71": 0.5, "72": 0.5, "81": 0.5, "82": 1, "90": 12, "95": 1}},
@@ -252,7 +252,7 @@ fn radio() -> anyhow::Result<RadioSettings> {
 /// What the planner says a gateway receives, for each pair.
 fn predict(pairs: &[Pair], ds: &Dataset, o: &Options) -> anyhow::Result<Vec<Option<Predicted>>> {
     let lib = AntennaLibrary::load(None)?;
-    let (base, radio) = (project(o)?, radio()?);
+    let (base, radio) = (standard_project(o.resolution, o.situation_pct)?, radio()?);
     let mut by_gateway: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (i, p) in pairs.iter().enumerate() {
         by_gateway.entry(p.gateway).or_default().push(i);
@@ -669,7 +669,7 @@ pub async fn run(links: &Path, cache_dir: &Path, o: Options, dry_run: bool) -> a
         bail!("Area: give west, south, east and north in degrees");
     }
     let dm = DataManager::new(Some(cache_dir.to_path_buf()))?;
-    let project = project(&o)?;
+    let project = standard_project(o.resolution, o.situation_pct)?;
     let bbox = area.expand_m(5_000.0);
     let need = dataset::plan_area(&dm, &project, bbox);
     let tiles = |p: &dataset::PlanSummary| {

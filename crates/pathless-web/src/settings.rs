@@ -110,6 +110,7 @@ pub struct Settings {
     pub max_antennas_per_session: usize,
     pub max_plans_per_user: usize,
     pub max_plan_kb: u64,
+    pub max_reports_per_user: usize,
     pub max_memory_mb: u64,
     pub max_cache_mb: u64,
     pub max_sessions: usize,
@@ -157,6 +158,7 @@ impl Default for Settings {
             max_antennas_per_session: 10,
             max_plans_per_user: 50,
             max_plan_kb: 256,
+            max_reports_per_user: 500,
             max_memory_mb: 2_048,
             max_cache_mb: 20_480,
             max_sessions: 500,
@@ -199,6 +201,7 @@ pub const FIELDS: &[Field] = &[
     field("maxPlansPerUser", "Saved plans per Discord user (0 stops new ones)", 0.0, 1_000.0),
     // A request body is at most 1 MiB, and the plan is only part of it.
     field("maxPlanKb", "Largest saved plan (KB)", 1.0, 900.0),
+    field("maxReportsPerUser", "Signal reports per Discord user (0 switches reports off)", 0.0, 10_000.0),
     field("maxMemoryMb", "Memory for all loaded terrain and coverage (MB)", 64.0, 1_000_000.0),
     field("maxCacheMb", "Terrain tile cache on disk (MB)", 100.0, 10_000_000.0),
     field("maxSessions", "Visitor sessions", 1.0, 100_000.0),
@@ -333,6 +336,9 @@ impl Store {
         conn.execute_batch(crate::nodes::SCHEMA)?;
         conn.execute_batch(crate::saved::SCHEMA)?;
         conn.execute_batch(crate::towers::SCHEMA)?;
+        conn.execute_batch(crate::logins::SCHEMA)?;
+        conn.execute_batch(crate::visits::SCHEMA)?;
+        conn.execute_batch(crate::reports::SCHEMA)?;
         let settings = Self::load(&conn)?;
         let sealed: Option<Vec<u8>> = conn
             .query_row("SELECT value FROM secrets WHERE key = ?1", params![DISCORD_SECRET], |r| r.get(0))
@@ -397,6 +403,9 @@ impl Store {
         let rows = lock(&self.conn).execute("UPDATE users SET blocked = ?2 WHERE id = ?1", params![id, blocked])?;
         if rows == 0 {
             return Ok(false);
+        }
+        if blocked {
+            self.forget_logins(id)?;
         }
         self.audit(if blocked { "block" } else { "unblock" }, &format!("Discord user {id}"))?;
         Ok(true)

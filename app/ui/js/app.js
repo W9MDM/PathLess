@@ -20,6 +20,7 @@ import { predictSignal, classify, NOISE_FIGURE_DB, REPORTED_SNR_CAP_DB, TYPICAL_
 import { createPlanner } from './planner.js';
 import { initPhone, isTouch, showView } from './phone.js';
 import { createLogin } from './login.js';
+import { createReports } from './report.js';
 import { createSavedPlans, planLink } from './saved.js';
 import { makeLink, readLink, hasSharedProject, LONG_LINK_CHARS } from './share.js';
 
@@ -87,6 +88,7 @@ function changed({ map = true, panel = false } = {}) {
 let planner = null; // web mode only
 let login = null; // web mode only
 let saved = null; // web mode only, when this server keeps plans
+let reports = null; // web mode only, when this server takes signal reports
 
 // --------------------------------------------------------------- helpers ---
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -227,6 +229,12 @@ function antennaOptions(selected) {
 const mapView = new MapView($('#map'), {
   allowPoint,
   onMapClick: (ll) => {
+    if (state.mode === 'report') {
+      if (!allowPoint(ll)) return;
+      setMode('none');
+      reports.placed(ll.lat, ll.lng);
+      return;
+    }
     if (state.mode === 'addSite') {
       if (!allowPoint(ll)) return;
       if (siteLimitReached()) { setMode('none'); return; }
@@ -339,6 +347,7 @@ function setMode(mode) {
     drawArea: isTouch() ? 'Tap the map to add points' : 'Click to add points · double-click / Enter to finish · Backspace undo · Esc cancel',
     addSite: isTouch() ? 'Tap the map to place a site' : 'Click the map to place a site · Esc to cancel',
     addLink: state.project.sites.length < 2 ? 'Add at least two sites first' : isTouch() ? 'Tap the first site of the link' : 'Click the first site of the link',
+    report: isTouch() ? 'Tap the map where you were' : 'Click the map where you were · Esc to cancel',
   }[mode] || '');
 }
 
@@ -377,6 +386,7 @@ function renderPanel() {
     planner: (el) => planner.render(el),
     antennas: renderAntennasPanel,
     environment: renderEnvironmentPanel,
+    report: (el) => reports.render(el),
   }[state.tab])(panel);
 }
 
@@ -1497,7 +1507,7 @@ function initLogin(cfg) {
     header: $('#account'),
     autosaved: autosave,
     work: () => (started ? { project: state.project, tab: state.tab } : null),
-    userChanged: () => saved?.userChanged(),
+    userChanged: () => { saved?.userChanged(); reports?.userChanged(); },
   });
   listen('login-required', login.ended);
   login.renderHeader();
@@ -1514,6 +1524,7 @@ async function initWeb(cfg) {
   document.body.classList.add('web');
   const kept = login.takeKept();
   state.project = keptProject(kept, cfg) || loadAutosave() || newWebProject(cfg);
+  if (cfg.reports !== true) for (const el of ['#btn-report', '#tabs [data-tab=report]']) $(el).remove();
   if ($(`#tabs [data-tab="${CSS.escape(String(kept.tab))}"]`)) state.tab = kept.tab;
   login.showOutcome();
   state.antennaPreview.freq = defaultFrequency(cfg);
@@ -1561,6 +1572,19 @@ async function initWeb(cfg) {
       antennas: untravelledAntennas,
     });
   }
+  if (cfg.reports === true) {
+    reports = createReports({
+      cfg, call, toast, failed, busy, unbusy, bind, row, num, opts, keepInRange, mapView, allowPoint,
+      dialog: shareDialog,
+      catalog: () => state.nodeCatalog,
+      defaultFrequency: defaultFrequency(cfg),
+      signIn: login.signIn,
+      pick: () => { if (state.mode !== 'report') setMode('report'); else showView('map'); },
+      open: () => switchTab('report'),
+    });
+    for (const el of ['#btn-report', '#tabs [data-tab=report]']) $(el).classList.remove('hidden');
+    $('#btn-report').addEventListener('click', reports.start);
+  }
   // Servers without the planner commands do not send this limit.
   if (cfg.limits.maxPlannerKm != null) $('#tabs [data-tab=planner]').classList.remove('hidden');
   $('#btn-share').classList.remove('hidden');
@@ -1588,7 +1612,7 @@ async function init() {
   const pts = [...state.project.area, ...state.project.sites.map((s) => [s.lon, s.lat])];
   if (pts.length) mapView.fitTo(pts);
   if (webConfig()) {
-    initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite, cover: coverFromNode })
+    initNodeLayers({ mapView, box: $('#node-layers'), call, idle: () => state.mode === 'none', addAsSite: addNodeAsSite, cover: coverFromNode, report: reports?.about })
       .finally(() => { if (webConfig().towers) initTowers({ mapView, box: $('#tower-layer'), call, idle: () => state.mode === 'none', addAsSite: addTowerAsSite }); });
     window.addEventListener('hashchange', openSharedProject);
     openSharedProject();

@@ -221,10 +221,15 @@ impl From<Refusal> for ApiError {
 /// The Discord user making the call. These calls need a login whatever the
 /// site's login policy is, because a plan has to belong to someone.
 fn owner(state: &AppState, headers: &HeaderMap) -> ApiResult<String> {
+    user_for(state, headers, "Saved plans")
+}
+
+/// The Discord user making a call about something that belongs to them.
+pub(crate) fn user_for(state: &AppState, headers: &HeaderMap, what: &str) -> ApiResult<String> {
     if !discord::configured(&state.store) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Saved plans need Discord login, which this site does not have",
+            format!("{what} need Discord login, which this site does not have"),
         ));
     }
     let user = discord::login_id(state, headers).ok_or_else(ApiError::login_required)?;

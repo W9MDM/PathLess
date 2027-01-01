@@ -55,6 +55,10 @@ pub(super) struct Site {
 
 impl Site {
     pub(super) async fn new() -> Site {
+        Self::with_feed(None).await
+    }
+
+    pub(super) async fn with_feed(feed: Option<String>) -> Site {
         let fake = Arc::new(Fake::default());
         *fake.user.lock().unwrap() = ("111".into(), "Ann".into());
         let app = Router::new().route("/token", post(token)).route("/me", get(me)).with_state(fake.clone());
@@ -63,7 +67,7 @@ impl Site {
         tokio::spawn(async move { axum::serve(listener, app).await });
         let s = Server::with_upstreams(
             Endpoints { authorize: format!("{at}/authorize"), token: format!("{at}/token"), me: format!("{at}/me") },
-            None,
+            feed,
         );
         let settings =
             Settings { public_base_url: BASE.into(), discord_client_id: "12345".into(), ..Settings::default() };
@@ -310,4 +314,33 @@ async fn the_secret_goes_in_and_never_comes_out() {
         let r = site.s.post_with("admin/discord_secret", &cookie, &token, json!({"secret": bad})).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
     }
+}
+
+#[tokio::test]
+async fn logins_survive_a_restart_until_they_are_ended() {
+    let mut site = Site::new().await;
+    let ann = site.log_in("").await;
+    let twice = site.log_in(&ann).await;
+    let bob = site.log_in_as("222", "Bob").await;
+    let eve = site.log_in_as("333", "Eve").await;
+    assert_eq!(site.s.post("logout", &bob, json!({})).await.status, StatusCode::OK);
+
+    site.s.restart();
+    // A page sends several calls at once.
+    let (a, b) = tokio::join!(site.auth(&twice), site.auth(&twice));
+    assert_eq!((&a["user"]["name"], &b["user"]["name"]), (&json!("Ann"), &json!("Ann")));
+    assert_eq!(site.s.state.sessions.len(), 1);
+    assert!(!needs_login(&site.s.post("fetch_data", &twice, args()).await));
+    // Cookies from before the second login, of someone who logged out, and made up.
+    for cookie in [&ann, &bob, "pathless_session=x", &format!("pathless_session={}", "0".repeat(64))] {
+        assert!(site.auth(cookie).await["user"].is_null(), "{cookie}");
+    }
+
+    // Logging out and blocking hold for a login that only came back from the database.
+    site.s.restart();
+    assert_eq!(site.s.post("logout", &twice, json!({})).await.status, StatusCode::OK);
+    assert!(site.s.state.store.set_blocked("333", true).unwrap());
+    assert!(site.auth(&twice).await["user"].is_null() && site.auth(&eve).await["user"].is_null());
+    site.s.restart();
+    assert!(site.auth(&twice).await["user"].is_null() && site.auth(&eve).await["user"].is_null());
 }

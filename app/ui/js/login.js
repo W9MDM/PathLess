@@ -5,7 +5,7 @@ import { esc } from './html.js';
 import { plainText } from './layers.js';
 
 const KEEP_KEY = 'pathless.login'; // sessionStorage: work carried through the trip to Discord
-const STORED = 'This site stores your Discord ID, display name and login times, and the plans you choose to save here. It does not store your email.';
+const STORED = 'This site stores your Discord ID, display name and login times, and the plans you save and the spots you report here. It does not store your email.';
 const MESSAGES = {
   failed: 'Discord sign-in did not finish. Please try again.',
   blocked: 'That Discord account cannot be used on this site.',

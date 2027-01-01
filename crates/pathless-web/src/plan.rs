@@ -44,10 +44,10 @@ pub struct Args<T> {
 /// What to assume about a node when nothing better is known.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Defaults {
-    antenna_height_m: f64,
-    antenna_gain_dbi: f64,
-    tx_power_dbm: f64,
+pub(crate) struct Defaults {
+    pub antenna_height_m: f64,
+    pub antenna_gain_dbi: f64,
+    pub tx_power_dbm: f64,
 }
 
 #[derive(Deserialize)]
@@ -100,11 +100,17 @@ struct Catalog {
     /// By the name a node reports. Some names cover several products; a figure
     /// they disagree on is left unknown.
     by_model: HashMap<String, Device>,
+    presets: HashMap<String, Value>,
 }
 
 fn read_catalog(text: &str) -> Catalog {
     let catalog: Value = serde_json::from_str(text).unwrap_or_default();
     let mut out = Catalog::default();
+    for p in catalog["presets"].as_array().into_iter().flatten() {
+        if let Some(id) = p["id"].as_str() {
+            out.presets.insert(id.into(), p.clone());
+        }
+    }
     for node in catalog["nodes"].as_array().into_iter().flatten() {
         let this = Device {
             hardware: Hardware {
@@ -132,6 +138,23 @@ fn read_catalog(text: &str) -> Catalog {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| read_catalog(NODE_CATALOG));
+
+/// Whether the catalog has a device with this id.
+pub(crate) fn known_device(id: &str) -> bool {
+    CATALOG.by_id.contains_key(id)
+}
+
+/// Name, network and radio settings of a modem preset in the catalog.
+pub(crate) fn preset(id: &str) -> Option<(String, String, RadioSettings)> {
+    let p = CATALOG.presets.get(id)?;
+    let radio = json!({ "frequencyMhz": p["defaultFreqMhz"], "sf": p["sf"], "bwKhz": p["bwKhz"] });
+    Some((p["name"].as_str()?.into(), p["ecosystem"].as_str()?.into(), serde_json::from_value(radio).ok()?))
+}
+
+/// A known node as the planner needs it, and what is known about its hardware.
+pub(crate) fn known_target(node: Node, defaults: Defaults) -> (TargetNode, Value) {
+    target(node, &CATALOG, None, defaults)
+}
 
 /// Published transmit power and antenna gain of the hardware a node reports.
 pub(crate) fn published(hw_model: &str) -> (Option<f64>, Option<f64>) {
@@ -237,7 +260,7 @@ fn check(p: &Project, s: &Settings, radio: &RadioSettings, max_distance_km: f64)
 }
 
 /// The terrain a job loads: a box, and the project with the resolution to use.
-struct Terrain {
+pub(crate) struct Terrain {
     bbox: BBox,
     project: Project,
     note: String,
@@ -245,7 +268,7 @@ struct Terrain {
 
 /// The box around `points`, at the project's resolution or the finest coarser
 /// one that fits the terrain limit.
-fn terrain(mut project: Project, points: &[LatLon], s: &Settings) -> Result<Terrain, String> {
+pub(crate) fn terrain(mut project: Project, points: &[LatLon], s: &Settings) -> Result<Terrain, String> {
     let bbox = BBox::from_polygon(points).ok_or("Nothing to load terrain for")?.expand_m(PAD_M);
     let bbox = if s.region.enabled { bbox.intersection(&s.region.outer()).unwrap_or(bbox) } else { bbox };
     let pixels = |c: DemChoice| {
@@ -271,7 +294,7 @@ fn terrain(mut project: Project, points: &[LatLon], s: &Settings) -> Result<Terr
 
 /// Queue a job that loads `terrain`, runs `work` on it and adds `notes` to the
 /// result's warnings.
-fn submit<R: Serialize + Send + 'static>(
+pub(crate) fn submit<R: Serialize + Send + 'static>(
     state: &Arc<AppState>,
     headers: &HeaderMap,
     kind: Kind,
@@ -303,7 +326,7 @@ fn submit<R: Serialize + Send + 'static>(
                 .map_err(|e| state.public_error(e))?;
             notes.push(note);
             notes.extend(missing);
-            if let Some(w) = result["warnings"].as_array_mut() {
+            if let Some(w) = result.get_mut("warnings").and_then(Value::as_array_mut) {
                 w.extend(notes.into_iter().map(Value::from));
             }
             Ok(result)

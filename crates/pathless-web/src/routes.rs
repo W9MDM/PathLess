@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path as UrlPath, Request, State};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
@@ -27,6 +27,7 @@ use crate::admin;
 use crate::discord;
 use crate::jobs::{self, Kind, Refused};
 use crate::plan;
+use crate::reports;
 use crate::saved;
 use crate::session::{Held, Session};
 use crate::settings::LoginRequired;
@@ -119,7 +120,7 @@ pub(crate) fn is_https(headers: &HeaderMap) -> bool {
 }
 
 fn session(state: &AppState, headers: &HeaderMap) -> Option<Arc<Session>> {
-    state.sessions.get(cookie(headers, SESSION_COOKIE)?)
+    state.session(cookie(headers, SESSION_COOKIE)?)
 }
 
 pub(crate) fn session_cookie(token: &str, headers: &HeaderMap) -> HeaderValue {
@@ -198,7 +199,11 @@ fn edges(b: BBox) -> [f64; 4] {
     [b.min_lon, b.min_lat, b.max_lon, b.max_lat]
 }
 
-async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Response> {
+async fn web_config(State(state): Shared, ext: Extensions, headers: HeaderMap) -> ApiResult<Response> {
+    // Every page sends this when it opens.
+    if let Err(e) = state.store.count_visit(admin::client_ip(&ext, &headers)) {
+        tracing::error!("counting visitors: {e}");
+    }
     let (_, set) = ensure_session(&state, &headers)?;
     let s = state.store.get();
     let region = s.region.enabled.then(|| {
@@ -222,6 +227,7 @@ async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Respo
             "user": discord::login_name(&state, &headers).map(|name| json!({ "name": name })),
         },
         "surface": s.surface_enabled,
+        "reports": reports::offered(&state),
         "limits": {
             "maxAreaKm2": s.max_area_km2,
             "maxRadiusKm": s.max_radius_km,
@@ -233,6 +239,7 @@ async fn web_config(State(state): Shared, headers: HeaderMap) -> ApiResult<Respo
             "demResolutions": s.dem_resolutions,
             "maxPlansPerUser": s.max_plans_per_user,
             "maxPlanKb": s.max_plan_kb,
+            "maxReportsPerUser": s.max_reports_per_user,
         },
     });
     Ok((set, Json(body)).into_response())
@@ -553,6 +560,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/rename_plan", post(saved::rename))
         .route("/delete_plan", post(saved::delete))
         .route("/delete_all_plans", post(saved::delete_all))
+        .route("/submit_report", post(reports::submit))
+        .route("/list_reports", post(reports::list))
+        .route("/delete_report", post(reports::delete))
+        .route("/delete_all_reports", post(reports::delete_all))
         .route("/cache_info", post(cache_info))
         .route("/clear_cache", post(clear_cache))
         .route("/admin/status", post(admin::status))
@@ -563,6 +574,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/discord_secret", post(admin::set_discord_secret))
         .route("/admin/users", post(admin::users))
         .route("/admin/block_user", post(admin::block_user))
+        .route("/admin/reports", post(reports::admin_list))
+        .route("/admin/delete_report", post(reports::admin_delete))
         .method_not_allowed_fallback(wrong_method)
         .route("/{*rest}", any(not_found))
         .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-store")));

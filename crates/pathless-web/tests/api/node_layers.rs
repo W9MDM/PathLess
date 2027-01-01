@@ -43,7 +43,8 @@ pub fn core(key: char, lat: Value, lon: Value, heard: &str, source_id: &str) -> 
            "last_heard": heard, "source": "corescope", "source_id": source_id, "battery_mv": 4100})
 }
 
-pub async fn site() -> (Server, Arc<Fake>) {
+/// A stand-in feed and its address.
+pub async fn feed() -> (String, Arc<Fake>) {
     let fake = Arc::new(Fake::default());
     let app = Router::new()
         .route("/api/v1/map", get(async |State(f): State<Arc<Fake>>| answer(&f.meshtastic)))
@@ -52,6 +53,11 @@ pub async fn site() -> (Server, Arc<Fake>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
+    (at, fake)
+}
+
+pub async fn site() -> (Server, Arc<Fake>) {
+    let (at, fake) = feed().await;
     let s = Server::with_upstreams(Endpoints::default(), Some(at));
     configure(&s, |_| {});
     (s, fake)

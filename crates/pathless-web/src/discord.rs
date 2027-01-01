@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use subtle::ConstantTimeEq as _;
 use url::Url;
 
-use crate::admin::{client_ip, Throttle};
-use crate::routes::{cookie, ensure_session, session_cookie, ApiError, SESSION_COOKIE};
+use crate::admin::{client_ip, internal, Throttle};
+use crate::routes::{cookie, ensure_session, session_cookie, ApiError, ApiResult, SESSION_COOKIE};
 use crate::session::{Login, PendingLogin};
 use crate::settings::{base_origin, LoginRequired, Secret, Store};
 use crate::state::AppState;
@@ -32,6 +32,7 @@ const TRIES_PER_ADDRESS: u32 = 30;
 const TRIES_TOTAL: u32 = 600;
 const USER_AGENT: &str = concat!("DiscordBot (", env!("CARGO_PKG_REPOSITORY"), ", ", env!("CARGO_PKG_VERSION"), ")");
 
+#[derive(Clone)]
 pub struct Endpoints {
     pub authorize: String,
     pub token: String,
@@ -112,7 +113,7 @@ pub async fn gate(
 }
 
 fn current_login(state: &AppState, headers: &HeaderMap) -> Option<Login> {
-    let s = state.sessions.get(cookie(headers, SESSION_COOKIE)?)?;
+    let s = state.session(cookie(headers, SESSION_COOKIE)?)?;
     let d = s.data();
     d.login.clone()
 }
@@ -212,7 +213,7 @@ pub async fn callback(
     let sent = param(&q, "state").unwrap_or_default();
     let token = cookie(&headers, SESSION_COOKIE).unwrap_or_default();
     // Taken out before anything else happens, so a state works once.
-    let pending = state.sessions.get(token).and_then(|s| {
+    let pending = state.session(token).and_then(|s| {
         let mut d = s.data();
         let known = d.pending_login.as_ref().is_some_and(|p| bool::from(p.state.as_bytes().ct_eq(sent.as_bytes())));
         if known {
@@ -255,16 +256,21 @@ fn admit(state: &AppState, token: &str, who: &Identity) -> anyhow::Result<Option
     if !state.store.record_login(&who.id, &who.name)? {
         return Ok(None);
     }
+    // Before the rotation, or the old cookie could bring the old login back.
+    state.store.forget_login(token)?;
     let (new, session) = state.sessions.rotate(token).context("the session ended during the login")?;
     let s = state.store.get();
-    session.data().login = Some(Login {
+    let login = Login {
         user_id: who.id.clone(),
         name: who.name.clone(),
         until: Instant::now() + Duration::from_secs(s.login_max_hours * 3600),
         idle: Duration::from_secs(s.login_idle_hours * 3600),
-    });
+    };
+    state.store.keep_login(&new, &login)?;
+    session.data().login = Some(login);
     // An admin may have blocked them since the first check.
     if state.store.is_blocked(&who.id)? {
+        state.store.forget_logins(&who.id)?;
         state.sessions.end_logins(&who.id);
     }
     Ok(Some(new))
@@ -338,13 +344,17 @@ pub(crate) async fn read_capped(mut reply: reqwest::Response, max: usize) -> any
     Ok(body)
 }
 
-pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Json<Value> {
-    if let Some(s) = cookie(&headers, SESSION_COOKIE).and_then(|t| state.sessions.get(t)) {
-        let mut d = s.data();
-        d.login = None;
-        d.pending_login = None;
+pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    if let Some(token) = cookie(&headers, SESSION_COOKIE) {
+        // First, so that it cannot come back, and the page hears about a failure.
+        state.store.forget_login(token).map_err(internal)?;
+        if let Some(s) = state.sessions.get(token) {
+            let mut d = s.data();
+            d.login = None;
+            d.pending_login = None;
+        }
     }
-    Json(json!({}))
+    Ok(Json(json!({})))
 }
 
 #[cfg(test)]

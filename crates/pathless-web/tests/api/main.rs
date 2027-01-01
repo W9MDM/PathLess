@@ -4,6 +4,7 @@
 mod discord_login;
 mod node_layers;
 mod planning;
+mod reports;
 mod saved_plans;
 mod towers;
 
@@ -29,6 +30,7 @@ struct Server {
     state: Arc<AppState>,
     app: Router,
     dir: PathBuf,
+    endpoints: Endpoints,
 }
 
 impl Drop for Server {
@@ -66,9 +68,19 @@ impl Server {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("ui")).unwrap();
         std::fs::write(dir.join("ui/index.html"), "<title>PathLess</title>").unwrap();
-        let (store, cache, ui) = (Store::in_memory().unwrap(), dir.join("cache"), dir.join("ui"));
-        let state = AppState::with_upstreams(store, cache, ui, endpoints, feed).unwrap();
-        Server { app: router(state.clone()), state, dir }
+        let state = Self::start(&dir, &endpoints, feed);
+        Server { app: router(state.clone()), state, dir, endpoints }
+    }
+
+    fn start(dir: &Path, endpoints: &Endpoints, feed: Option<String>) -> Arc<AppState> {
+        let (store, cache, ui) = (Store::open(&dir.join("pathless.db")).unwrap(), dir.join("cache"), dir.join("ui"));
+        AppState::with_upstreams(store, cache, ui, endpoints.clone(), feed).unwrap()
+    }
+
+    /// Everything that is only in memory is lost.
+    fn restart(&mut self) {
+        self.state = Self::start(&self.dir, &self.endpoints, None);
+        self.app = router(self.state.clone());
     }
 
     async fn send(&self, req: Request<Body>) -> Reply {
