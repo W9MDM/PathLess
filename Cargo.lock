@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "pathless"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "directories",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-data"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "directories",
  "flate2",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-engine"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-itm"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "serde",
  "serde_json",
@@ -2654,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-rf"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "serde",
  "serde_json",
@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "pathless-web"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2676,6 +2676,7 @@ dependencies = [
  "pathless-data",
  "pathless-engine",
  "pathless-rf",
+ "png 0.17.16",
  "rayon",
  "reqwest 0.12.28",
  "ring",

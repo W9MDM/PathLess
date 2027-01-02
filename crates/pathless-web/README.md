@@ -17,6 +17,7 @@ pathless-web serve --data-dir /var/lib/pathless --ui-dir /opt/pathless/ui --list
   plans and signal reports, visitor counts, known nodes, audit log
 - `pathless.key`: encrypts the stored Discord secret; back it up apart from the database
 - `cache/`: terrain tiles
+- `ducting.dat`: the current ducting forecast, about 75 MB for Indiana
 
 Keep the listener on localhost with a proxy or tunnel in front that sets
 `X-Forwarded-Proto` and the visitor's address.
@@ -146,6 +147,46 @@ standing structure with an approved change, whose height may be the planned one.
 Positions and heights are what the owner filed, and a few are wrong. Owner and
 contact details are never stored. Smaller structures often need no registration, so
 the list is not complete.
+
+## Ducting forecast
+
+Shows how much further radio reaches than normal, for every hour of the next two days.
+It uses NOAA's HRRR weather model (3 km grid), read from
+<https://noaa-hrrr-bdp-pds.s3.amazonaws.com>. Only the model runs of 00, 06, 12 and 18
+UTC look 48 hours ahead. Each comes out about two hours after its start, so a forecast
+reaches 40 to 46 hours from now. The server reads temperature and humidity of the
+lowest 12 levels: about 1.2 GB per run, **5 GB a day**, spread over at least eight
+minutes per run. `/admin` shows the last run and any error, and can switch the forecast
+off, which also stops the downloads. If a run fails, the earlier forecast stays and the
+download goes on from where it stopped.
+
+- The score, 0 to 10, comes from the mean gradient of refractivity (ITU-R P.453) in the
+  lowest 1 km. It says how much further the radio horizon is than in normal air: 2
+  starts at 6 %, 5 at 18 %, 8 at 30 %.
+- A duct is marked where a layer that reaches down to the ground is thick and strong
+  enough to trap 915 MHz.
+
+Compared with 248 weather balloons over the central and eastern US on eight mornings
+from July 2026 to January 2027, the gradient had a correlation of 0.70 with the measured
+one 12 hours ahead and 0.55 at 36 hours. Ducts are thin and local: of 16 places where the
+model had one 12 hours ahead, the balloon found one at 4, and it found 10 more the model
+did not have. So a duct near a place only means that ducting is possible. Nothing was
+compared with real mesh links. Coverage and link results do not use the forecast.
+
+Another server can read it. Unless everything needs a login, this works without one:
+
+- `GET /api/ducting/point?lat=41.5&lon=-87.1`: one row per hour (UTC) with the score,
+  `extraPercent` (horizon against normal), `gradient1km`, `steepest` (the strongest
+  layer below 1,500 m: gradient, base and top in metres above ground), `inversionC`,
+  `ductTopM`, `ductTraps915` and `ductsNearbyPercent` (share of the model's places
+  within about 36 km that have a duct). Gradients are in N-units per km. With
+  `&levels=true` each row also has height, temperature, humidity and N of each level.
+- `GET /api/ducting`: model run, time made, hours, legend, and the address and bounds
+  of the images. `<images>/<position in hours>.png` is the map of one hour in Web
+  Mercator. The address changes with every run; an old one answers 404.
+
+Both carry `run`, `generatedAt` and `attribution`. Without a current forecast they answer
+503, switched off 404, and outside the region the point query answers 400.
 
 ## Planning
 

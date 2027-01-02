@@ -96,6 +96,8 @@ pub struct Settings {
     pub node_rounding_m: f64,
     /// Show the FCC's registered antenna structures.
     pub towers_enabled: bool,
+    /// Work out a ducting forecast. Reads about 1.2 GB four times a day.
+    pub ducting_enabled: bool,
     pub max_area_km2: f64,
     pub max_radius_km: f64,
     pub max_planner_km: f64,
@@ -138,6 +140,7 @@ impl Default for Settings {
             node_retention_days: 30,
             node_rounding_m: 0.0,
             towers_enabled: true,
+            ducting_enabled: true,
             max_area_km2: 20_000.0,
             max_radius_km: 60.0,
             // About the largest circle whose 30 m terrain fits max_mosaic_pixels.

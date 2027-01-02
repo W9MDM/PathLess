@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.17
+
+For the web version. The desktop app is unchanged.
+
+- Ducting forecast, on a tab of its own: how much further radio will reach than
+  normal, hour by hour for about two days, as a map with a time slider and for a
+  place you pick. It is worked out from NOAA's HRRR weather model.
+- Other servers can read the forecast for a place.
+- The server downloads about 5 GB a day for this. The admin page can switch it
+  off, which also stops the downloads.
+
+Compared with 248 weather balloons it gives a fair idea of how much the air bends
+radio waves, but it is poor at saying exactly where a duct forms. It was not
+compared with real mesh links, and coverage and link results do not use it.
+
 ## 0.1.16
 
 For the web version. The desktop app is unchanged.

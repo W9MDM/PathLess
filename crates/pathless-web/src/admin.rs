@@ -20,8 +20,8 @@ use crate::discord;
 use crate::routes::{cookie, is_https, ApiError, ApiJson, ApiResult};
 use crate::settings::{Secret, Settings, FIELDS};
 use crate::state::AppState;
+use crate::{ducting, nodes, towers};
 use crate::{lock, random_token};
-use crate::{nodes, towers};
 
 const ADMIN_COOKIE: &str = "pathless_admin";
 const CSRF_HEADER: &str = "x-csrf-token";
@@ -203,6 +203,7 @@ pub async fn overview(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
         "discord": discord_view(&state),
         "nodeFeeds": nodes::admin_view(&state).map_err(internal)?,
         "towers": towers::admin_view(&state).map_err(internal)?,
+        "ducting": ducting::admin_view(&state),
         "audit": state.store.recent_audit(50).map_err(internal)?,
         "savedPlans": state.store.plan_totals().map_err(internal)?,
         "visitors": state.store.visit_days(14).map_err(internal)?,
@@ -297,6 +298,7 @@ pub async fn save_settings(
     state.store.save(body.settings).map_err(internal)?;
     state.nodes.settings_changed();
     state.towers.settings_changed();
+    state.ducting.settings_changed();
     Ok(Json(json!({ "settings": &*state.store.get() })))
 }
 

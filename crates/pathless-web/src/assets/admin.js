@@ -138,6 +138,10 @@ async function load() {
   const t = o.towers, day = (d) => new Date(d).toLocaleString();
   $('tower-state').textContent = `${t.stored.toLocaleString()} structures. ${t.checkedAt ? `Checked ${day(t.checkedAt)}` : 'Not downloaded yet'}${
     t.published ? `, FCC file of ${day(t.published)}` : ''}.${t.error ? ` Last try failed: ${t.error}.` : ''} The file, about 40 MB, is read once a week.`;
+  $('ducting-settings').querySelector('[name=ductingEnabled]').checked = o.settings.ductingEnabled;
+  const d = o.ducting;
+  $('ducting-state').textContent = `${d.run ? `Model run of ${day(d.run)}, ready ${day(d.generatedAt)}, ${d.megabytes.toLocaleString()} MB read.` : 'Nothing read yet.'}${
+    d.error ? ` Last try failed: ${d.error}.` : ''} Four runs a day add up to about 5 GB.`;
   $('node-settings').querySelector('[name=nodeLayersEnabled]').checked = o.settings.nodeLayersEnabled;
   $('node-settings').querySelector('[name=nodeFeedUrl]').value = o.settings.nodeFeedUrl;
   for (const i of $('login-settings').querySelectorAll('input, select')) i.value = o.settings[i.name];
@@ -183,6 +187,7 @@ on('settings', 'submit', async () => {
   }
   for (const i of $('login-settings').querySelectorAll('input, select')) settings[i.name] = i.value.trim();
   settings.towersEnabled = $('tower-settings').querySelector('[name=towersEnabled]').checked;
+  settings.ductingEnabled = $('ducting-settings').querySelector('[name=ductingEnabled]').checked;
   settings.nodeLayersEnabled = $('node-settings').querySelector('[name=nodeLayersEnabled]').checked;
   settings.nodeFeedUrl = $('node-settings').querySelector('[name=nodeFeedUrl]').value.trim();
   for (const i of $('fields').querySelectorAll('input')) settings[i.name] = Number(i.value);

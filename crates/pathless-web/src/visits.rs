@@ -96,10 +96,10 @@ mod tests {
         let store = Store::in_memory().unwrap();
         let visit = |day: &str, ip: &str| store.count_visit_on(day, ip.parse().unwrap()).unwrap();
         for ip in ["203.0.113.1", "203.0.113.1", "::ffff:203.0.113.1", "203.0.113.2", "2001:db8::1", "2001:db8::2"] {
-            visit("2027-01-01", ip);
+            visit("2026-01-01", ip);
         }
         let day = |day: &str, visitors| Day { day: day.into(), visitors };
-        assert_eq!(store.visit_days(5).unwrap(), [day("2027-01-01", 3)]);
+        assert_eq!(store.visit_days(5).unwrap(), [day("2026-01-01", 3)]);
         let hashes = || -> Vec<Vec<u8>> {
             let conn = store.conn();
             let mut q = conn.prepare("SELECT visitor FROM visitors_today").unwrap();
@@ -107,10 +107,10 @@ mod tests {
             rows.collect::<Result<_, _>>().unwrap()
         };
         let first = hashes();
-        visit("2027-01-02", "203.0.113.1");
+        visit("2026-01-02", "203.0.113.1");
         assert_eq!(hashes().len(), 1);
         assert!(!first.contains(&hashes()[0]), "another day, another salt");
-        assert_eq!(store.visit_days(5).unwrap(), [day("2027-01-02", 1), day("2027-01-01", 3)]);
+        assert_eq!(store.visit_days(5).unwrap(), [day("2026-01-02", 1), day("2026-01-01", 3)]);
         store.close_visit_days().unwrap();
         assert!(hashes().is_empty());
         assert_eq!(store.visit_days(1).unwrap().len(), 1);

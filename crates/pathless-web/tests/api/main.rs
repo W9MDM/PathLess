@@ -2,6 +2,7 @@
 //! up front, so nothing is downloaded.
 
 mod discord_login;
+mod ducting;
 mod node_layers;
 mod planning;
 mod reports;

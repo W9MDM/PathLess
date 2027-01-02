@@ -21,6 +21,7 @@ import { createPlanner } from './planner.js';
 import { initPhone, isTouch, showView } from './phone.js';
 import { createLogin } from './login.js';
 import { createReports } from './report.js';
+import { createDucting } from './ducting.js';
 import { createSavedPlans, planLink } from './saved.js';
 import { makeLink, readLink, hasSharedProject, LONG_LINK_CHARS } from './share.js';
 
@@ -89,6 +90,7 @@ let planner = null; // web mode only
 let login = null; // web mode only
 let saved = null; // web mode only, when this server keeps plans
 let reports = null; // web mode only, when this server takes signal reports
+let ducting = null; // web mode only, when this server has a ducting forecast
 
 // --------------------------------------------------------------- helpers ---
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -235,6 +237,12 @@ const mapView = new MapView($('#map'), {
       reports.placed(ll.lat, ll.lng);
       return;
     }
+    if (state.mode === 'ducting') {
+      if (!allowPoint(ll)) return;
+      setMode('none');
+      ducting.placed(ll.lat, ll.lng);
+      return;
+    }
     if (state.mode === 'addSite') {
       if (!allowPoint(ll)) return;
       if (siteLimitReached()) { setMode('none'); return; }
@@ -348,6 +356,7 @@ function setMode(mode) {
     addSite: isTouch() ? 'Tap the map to place a site' : 'Click the map to place a site · Esc to cancel',
     addLink: state.project.sites.length < 2 ? 'Add at least two sites first' : isTouch() ? 'Tap the first site of the link' : 'Click the first site of the link',
     report: isTouch() ? 'Tap the map where you were' : 'Click the map where you were · Esc to cancel',
+    ducting: isTouch() ? 'Tap the place to check' : 'Click the place to check · Esc to cancel',
   }[mode] || '');
 }
 
@@ -387,6 +396,7 @@ function renderPanel() {
     antennas: renderAntennasPanel,
     environment: renderEnvironmentPanel,
     report: (el) => reports.render(el),
+    ducting: (el) => ducting.render(el),
   }[state.tab])(panel);
 }
 
@@ -1525,6 +1535,7 @@ async function initWeb(cfg) {
   const kept = login.takeKept();
   state.project = keptProject(kept, cfg) || loadAutosave() || newWebProject(cfg);
   if (cfg.reports !== true) for (const el of ['#btn-report', '#tabs [data-tab=report]']) $(el).remove();
+  if (cfg.ducting !== true) $('#tabs [data-tab=ducting]').remove();
   if ($(`#tabs [data-tab="${CSS.escape(String(kept.tab))}"]`)) state.tab = kept.tab;
   login.showOutcome();
   state.antennaPreview.freq = defaultFrequency(cfg);
@@ -1584,6 +1595,14 @@ async function initWeb(cfg) {
     });
     for (const el of ['#btn-report', '#tabs [data-tab=report]']) $(el).classList.remove('hidden');
     $('#btn-report').addEventListener('click', reports.start);
+  }
+  if (cfg.ducting === true) {
+    ducting = createDucting({
+      mapView, call, toast, allowPoint, layerBox: $('#ducting-layer'), bar: $('#duct-bar'),
+      pick: () => { if (state.mode !== 'ducting') setMode('ducting'); else showView('map'); },
+      open: () => switchTab('ducting'),
+    });
+    $('#tabs [data-tab=ducting]').classList.remove('hidden');
   }
   // Servers without the planner commands do not send this limit.
   if (cfg.limits.maxPlannerKm != null) $('#tabs [data-tab=planner]').classList.remove('hidden');

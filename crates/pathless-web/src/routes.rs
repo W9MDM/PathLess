@@ -33,7 +33,7 @@ use crate::session::{Held, Session};
 use crate::settings::LoginRequired;
 use crate::state::AppState;
 use crate::validate::{self, Area, FREQ_MAX_MHZ, FREQ_MIN_MHZ};
-use crate::{nodes, towers};
+use crate::{ducting, nodes, towers};
 
 pub(crate) const SESSION_COOKIE: &str = "pathless_session";
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -221,6 +221,7 @@ async fn web_config(State(state): Shared, ext: Extensions, headers: HeaderMap) -
         "freqMaxMhz": FREQ_MAX_MHZ,
         "region": region,
         "towers": s.towers_enabled,
+        "ducting": s.ducting_enabled,
         "auth": {
             "discord": discord::configured(&state.store),
             "loginRequired": discord::policy(&state.store),
@@ -540,6 +541,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/node_catalog", post(node_catalog))
         .route("/node_layers", post(nodes::node_layers))
         .route("/towers", post(towers::towers))
+        .route("/ducting", get(ducting::index).post(ducting::index))
+        .route("/ducting/{run}/{name}", get(ducting::image))
+        .route("/ducting/point", get(ducting::point_query))
+        .route("/ducting_point", post(ducting::point))
         .route("/plan_data", post(plan_data))
         .route("/data_status", post(data_status))
         .route("/elevation_at", post(elevation_at))

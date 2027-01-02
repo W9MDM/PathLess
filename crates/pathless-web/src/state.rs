@@ -10,6 +10,7 @@ use tokio::sync::{RwLock, Semaphore};
 
 use crate::admin::{AdminAuth, Throttle};
 use crate::discord::{Discord, Endpoints};
+use crate::ducting::Ducting;
 use crate::jobs::Queue;
 use crate::nodes::Nodes;
 use crate::saved;
@@ -37,6 +38,7 @@ pub struct AppState {
     /// Saved-plan calls, counted per Discord user.
     pub(crate) plan_calls: Mutex<Throttle<String>>,
     pub towers: Towers,
+    pub ducting: Ducting,
     pub ui_dir: PathBuf,
     pub started: Instant,
 }
@@ -46,7 +48,7 @@ impl AppState {
         Self::with_upstreams(store, cache_dir, ui_dir, Endpoints::default(), None)
     }
 
-    /// For tests, with stand-ins for Discord, the node feed and the FCC on this machine.
+    /// For tests, with stand-ins for Discord, the node feed, the FCC and NOAA on this machine.
     /// No setting or flag leads here.
     #[doc(hidden)]
     pub fn with_upstreams(
@@ -59,6 +61,7 @@ impl AppState {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         Ok(Arc::new(AppState {
             store,
+            ducting: Ducting::new(test_feed.as_deref(), cache_dir.with_file_name("ducting.dat"))?,
             data: DataManager::new(Some(cache_dir))?,
             antennas: Arc::new(AntennaLibrary::load(None)?),
             sessions: Sessions::default(),

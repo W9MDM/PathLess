@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pathless_engine::project::DemChoice;
 use pathless_engine::DataManager;
 use pathless_web::settings::Store;
-use pathless_web::{accuracy, admin, nodes, prefetch, router, towers, AppState};
+use pathless_web::{accuracy, admin, ducting, nodes, prefetch, router, towers, AppState};
 
 /// PathLess web server for the 902 to 928 MHz ISM band.
 #[derive(Parser)]
@@ -164,6 +164,7 @@ async fn serve(listen: SocketAddr, data_dir: &Path, ui_dir: PathBuf) -> anyhow::
     tokio::spawn(state.clone().housekeeping());
     tokio::spawn(nodes::poll_forever(state.clone()));
     tokio::spawn(towers::refresh_forever(state.clone()));
+    tokio::spawn(ducting::refresh_forever(state.clone()));
     let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("Listening on {listen}"))?;
     tracing::info!("PathLess {} on http://{}", env!("CARGO_PKG_VERSION"), listener.local_addr()?);
     axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>())
